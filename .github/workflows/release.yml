@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -66,19 +67,34 @@ jobs:
             echo "::error::Failed to extract versionCode/versionName from app/build.gradle.kts"
             exit 1
           fi
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
 
           python3 - "$VERSION_CODE" "$VERSION_NAME" "$TAG_NAME" "$GITHUB_REPOSITORY" << 'PYEOF'
-          import json, sys
+          import json, pathlib, re, sys
 
           version_code = int(sys.argv[1])
           version_name = sys.argv[2]
           tag_name = sys.argv[3]
           repo = sys.argv[4]
 
+          release_notes = f"ArifsDocViewer v{version_name} release."
+          changelog_path = pathlib.Path("app/src/main/java/com/arifsdocviewer/app/data/AppChangelog.kt")
+          if changelog_path.exists():
+              text = changelog_path.read_text(encoding="utf-8")
+              match = re.search(
+                  rf'versionName\s*=\s*"{re.escape(version_name)}".*?items\s*=\s*listOf\((.*?)\)\s*,?\s*\)',
+                  text,
+                  re.DOTALL,
+              )
+              if match:
+                  titles = re.findall(r'title\s*=\s*"([^"]+)"', match.group(1))
+                  if titles:
+                      release_notes = "\n".join(f"• {t}" for t in titles)
+
           payload = {
               "versionCode": version_code,
               "versionName": version_name,
-              "releaseNotes": f"ArifsDocViewer {tag_name} release.",
+              "releaseNotes": release_notes,
               "apkUrl": f"https://github.com/{repo}/releases/latest/download/app-release.apk",
           }
 
@@ -92,6 +108,7 @@ jobs:
       - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VERSION_NAME) }}
           generate_release_notes: true
           files: |
             release-assets/app-release.apk
