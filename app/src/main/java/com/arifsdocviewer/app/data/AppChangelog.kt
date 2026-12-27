@@ -1,0 +1,160 @@
+package com.arifsdocviewer.app.data
+
+data class ChangelogItem(
+    val title: String,
+    val detail: String,
+)
+
+data class ReleaseChangelog(
+    val versionCode: Int,
+    val versionName: String,
+    val headline: String,
+    val items: List<ChangelogItem>,
+)
+
+/**
+ * Single source of truth for per-version first-launch changelogs and release history.
+ * Update CURRENT_VERSION_CODE / CURRENT_VERSION_NAME (matching app/build.gradle.kts)
+ * and prepend the new ReleaseChangelog to allReleases for every new build.
+ */
+object AppChangelog {
+
+    const val CURRENT_VERSION_CODE = 34
+    const val CURRENT_VERSION_NAME = "3.2"
+
+    val allReleases: List<ReleaseChangelog> = listOf(
+        ReleaseChangelog(
+            versionCode = 34,
+            versionName = "3.2",
+            headline = "What's new in v3.2",
+            items = listOf(
+                ChangelogItem(
+                    title = "Self-Hosted In-App APK Updates",
+                    detail = "Automatically checks GitHub Releases on launch (and on demand via Settings → Check for Updates), shows release notes, streams the APK download with live progress, and launches Android's installer.",
+                ),
+                ChangelogItem(
+                    title = "Bug Fix: ExternalStorageProvider Permission Denial",
+                    detail = "Added direct storage fallback and automatic Recents URI healing when older SAF links lose read permission, persisted Save As permissions across restarts, and added a one-tap Re-select File recovery screen.",
+                ),
+                ChangelogItem(
+                    title = "Bug Fix: Bitmap Crash Prevention During Transitions",
+                    detail = "Eliminated unsafe manual bitmap recycling on active Compose UI frames across PDF Viewer, PDF Tools, and Output Preview.",
+                ),
+                ChangelogItem(
+                    title = "Bug Fix: Rotated PDF Annotations & Page Reordering",
+                    detail = "Fixed saved annotations misaligning on 90°/180°/270° rotated or cropped PDFs, and remapped annotations automatically when pages are reordered or deleted in Organize Pages.",
+                ),
+                ChangelogItem(
+                    title = "Bug Fix: Portrait Photo Orientation & Single-Image Share",
+                    detail = "Auto-oriented EXIF portrait photos in Images to PDF and PDF Image Stamps, added direct single-image Share Sheet support, and used SAF fallback for image reading.",
+                ),
+                ChangelogItem(
+                    title = "Bug Fix: Recents Sync, Search Debouncing & Spreadsheet Edits",
+                    detail = "Synced Save As and Export to PDF copies directly to Recents, debounced full-PDF text search, fixed Grid View page jumps (including Page 1), guarded viewer saves, and fixed editing sparse spreadsheet rows.",
+                ),
+            ),
+        ),
+        ReleaseChangelog(
+            versionCode = 32,
+            versionName = "3.1.1",
+            headline = "Bug fixes in v3.1.1",
+            items = listOf(
+                ChangelogItem(
+                    title = "Bug Fix: Infinite PDF Loading on Reopen",
+                    detail = "Fixed a layout-attachment deadlock when resuming a PDF at its remembered last page or reloading after saving changes on page 2+.",
+                ),
+                ChangelogItem(
+                    title = "Bug Fix: 2-Finger Zoom & Pan in Annotate Mode",
+                    detail = "Fixed pinch-to-zoom and 2-finger panning not responding while annotating PDFs, with staggered finger lift-off and Eraser pinch protection.",
+                ),
+            ),
+        ),
+        ReleaseChangelog(
+            versionCode = 31,
+            versionName = "3.1",
+            headline = "What's new in v3.1",
+            items = listOf(
+                ChangelogItem(
+                    title = "Pro PDF Annotation Studio",
+                    detail = "2-finger zoom & pan while annotating, swipe-to-erase + Clear Page with full Undo/Redo, thickness & opacity sliders, straight-line highlighter lock, and Left/Center/Right text alignment.",
+                ),
+                ChangelogItem(
+                    title = "Interactive Signatures & Image Stamps",
+                    detail = "Insert photos or logos onto PDF pages, and drag, proportionally resize, recolor, or delete placed signatures and images anytime.",
+                ),
+                ChangelogItem(
+                    title = "Remember Last Page per PDF",
+                    detail = "PDFs automatically reopen right on the last page you were reading.",
+                ),
+                ChangelogItem(
+                    title = "Home Batch Actions & Quick File Menu",
+                    detail = "Long-press files on Home to batch Merge PDFs, Share, or Delete, and use the ⋮ menu to Rename, Duplicate, or view File Info.",
+                ),
+                ChangelogItem(
+                    title = "Smart Cache Manager & Changelog History",
+                    detail = "Automatic 24h stale-cache cleanup on startup, a live Storage & Cache card in Settings, and a Previous Versions viewer right inside this dialog.",
+                ),
+            ),
+        ),
+        ReleaseChangelog(
+            versionCode = 30,
+            versionName = "3.0",
+            headline = "What's new in v3.0",
+            items = listOf(
+                ChangelogItem(
+                    title = "2-Step Preview & Confirm for All PDF Tools",
+                    detail = "Configure files and options in Step 1, then visually swipe through the generated PDF pages in Step 2 before saving.",
+                ),
+                ChangelogItem(
+                    title = "Visual Split PDF & Direct Scan to PDF",
+                    detail = "Color-coded Split PDF page thumbnails with tap-to-cut cues & presets, plus immediate camera launch for Scan to PDF.",
+                ),
+                ChangelogItem(
+                    title = "Cohesive Material 3 Expressive Motion & Fit-to-Image Fix",
+                    detail = "Layered screen transitions with zero background flash, and fixed the Fit to Image padding crash.",
+                ),
+            ),
+        ),
+        ReleaseChangelog(
+            versionCode = 29,
+            versionName = "2.9",
+            headline = "What's new in v2.9",
+            items = listOf(
+                ChangelogItem(
+                    title = "Thumbnail/List View & Sorter in All PDF Tools",
+                    detail = "Unified 2-column Thumbnail Grid, List toggle, 6-field Sorter, and quick Search across all single-file tools, Merge PDF (with numbered order badges), and JPG to PDF.",
+                ),
+            ),
+        ),
+        ReleaseChangelog(
+            versionCode = 28,
+            versionName = "2.8",
+            headline = "What's new in v2.8",
+            items = listOf(
+                ChangelogItem(
+                    title = "Version Changelog on First Launch",
+                    detail = "Automatically highlights what changed once after each update and stays accessible in Settings → About.",
+                ),
+            ),
+        ),
+        ReleaseChangelog(
+            versionCode = 27,
+            versionName = "2.7",
+            headline = "What's new in v2.7",
+            items = listOf(
+                ChangelogItem(
+                    title = "Thumbnail Grid, Sorting, Delete Confirmation & Skeletons",
+                    detail = "Added Home Thumbnail/List toggle, persisted 6-field sorting, two-option Delete confirmation, shimmer skeleton loading, animated action feedback, and consistent Back navigation to Files.",
+                ),
+            ),
+        ),
+    )
+
+    val currentRelease: ReleaseChangelog
+        get() = allReleases.first()
+
+    fun shouldShowOnLaunch(
+        lastSeenVersionCode: Int,
+        currentVersionCode: Int = CURRENT_VERSION_CODE,
+    ): Boolean = currentVersionCode > lastSeenVersionCode
+}

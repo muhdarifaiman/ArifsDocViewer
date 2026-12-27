@@ -1,0 +1,6 @@
+{
+  "versionCode": 34,
+  "versionName": "3.2",
+  "releaseNotes": "• Added self-hosted in-app APK updater with release notes & download progress.\n• Fixed ExternalStorageProvider Permission Denial on older Recents URIs.\n• Fixed rotated PDF annotation alignment, EXIF photo orientation, and Compose bitmap crashes.",
+  "apkUrl": "https://github.com/muhdarifaiman/ArifsDocViewer/releases/latest/download/app-release.apk"
+}
