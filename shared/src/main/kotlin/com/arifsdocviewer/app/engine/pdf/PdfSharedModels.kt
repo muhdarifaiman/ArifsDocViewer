@@ -327,4 +327,17 @@ object PdfAnnotationUtils {
             }
         }
     }
+
+    fun estimateCompressedSizeBytes(originalSizeBytes: Long, qualityPercent: Int): Long {
+        if (originalSizeBytes <= 0L) return 0L
+        val q = qualityPercent.coerceIn(20, 95)
+        val factor = (0.18f + ((q - 20f) / 75f) * 0.67f).coerceIn(0.18f, 0.85f)
+        return (originalSizeBytes * factor).toLong().coerceAtLeast(1L)
+    }
+
+    fun compressionDescriptor(qualityPercent: Int): String = when {
+        qualityPercent >= 80 -> "Light • Best visual clarity"
+        qualityPercent >= 50 -> "Balanced • Recommended"
+        else -> "Strong • Smallest file size"
+    }
 }

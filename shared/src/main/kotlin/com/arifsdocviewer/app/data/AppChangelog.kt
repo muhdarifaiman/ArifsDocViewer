@@ -19,10 +19,25 @@ data class ReleaseChangelog(
  */
 object AppChangelog {
 
-    const val CURRENT_VERSION_CODE = 41
-    const val CURRENT_VERSION_NAME = "4.0.1"
+    const val CURRENT_VERSION_CODE = 42
+    const val CURRENT_VERSION_NAME = "4.0.2"
 
     val allReleases: List<ReleaseChangelog> = listOf(
+        ReleaseChangelog(
+            versionCode = 42,
+            versionName = "4.0.2",
+            headline = "What's new in v4.0.2",
+            items = listOf(
+                ChangelogItem(
+                    title = "Unified App Icon & Smaller Desktop Installers",
+                    detail = "Matched the macOS and Windows app icons to the mobile icon and trimmed unused runtime modules to significantly reduce desktop installer size.",
+                ),
+                ChangelogItem(
+                    title = "macOS Menu Bar, Desktop Thumbnails & Shared Previews",
+                    detail = "Added native macOS menu bar shortcuts (File, View, Tools), PDF Page 1 thumbnail previews on Desktop, shared conversion & compression preview controls across platforms, filtered out hidden system files, and stopped automatic Downloads scanning on Desktop.",
+                ),
+            ),
+        ),
         ReleaseChangelog(
             versionCode = 41,
             versionName = "4.0.1",

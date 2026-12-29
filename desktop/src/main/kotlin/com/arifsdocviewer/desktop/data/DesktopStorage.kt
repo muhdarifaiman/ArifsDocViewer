@@ -65,6 +65,7 @@ data class DesktopSettings(
     val sortAscending: Boolean = false,
     val rememberLastPage: Boolean = true,
     val compressionLevel: CompressionLevel = CompressionLevel.MEDIUM,
+    val compressionQualityPercent: Int = 65,
     val defaultPageSize: PageSizeOption = PageSizeOption.A4,
     val defaultImageMargin: ImageMarginOption = ImageMarginOption.NORMAL,
     val defaultSaveFolder: String? = null,
@@ -87,11 +88,6 @@ object DesktopAppDirs {
         if (!base.exists()) base.mkdirs()
         return base
     }
-
-    fun defaultDownloadsDir(): File? {
-        val downloads = File(System.getProperty("user.home"), "Downloads")
-        return if (downloads.exists() && downloads.isDirectory) downloads else null
-    }
 }
 
 class DesktopSettingsRepository {
@@ -100,17 +96,13 @@ class DesktopSettingsRepository {
     val settings: StateFlow<DesktopSettings> = _settings.asStateFlow()
 
     private fun load(): DesktopSettings {
-        val defaultFolders = DesktopAppDirs.defaultDownloadsDir()?.let {
-            listOf(WatchedFolder(it.absolutePath, "Downloads"))
-        } ?: emptyList()
-
-        if (!file.exists()) return DesktopSettings(watchedFolders = defaultFolders)
+        if (!file.exists()) return DesktopSettings(watchedFolders = emptyList())
         val props = Properties()
         runCatching { file.inputStream().use { props.load(it) } }
 
         val foldersRaw = props.getProperty("watchedFolders")
-        val folders = if (foldersRaw == null) {
-            defaultFolders
+        val folders = if (foldersRaw.isNullOrBlank()) {
+            emptyList()
         } else {
             foldersRaw.split("|").mapNotNull { entry ->
                 if (entry.isBlank()) null
@@ -131,6 +123,7 @@ class DesktopSettingsRepository {
             sortAscending = props.getProperty("sortAscending")?.toBooleanStrictOrNull() ?: false,
             rememberLastPage = props.getProperty("rememberLastPage")?.toBooleanStrictOrNull() ?: true,
             compressionLevel = enumValueOr(props.getProperty("compressionLevel"), CompressionLevel.MEDIUM),
+            compressionQualityPercent = (props.getProperty("compressionQualityPercent")?.toIntOrNull() ?: 65).coerceIn(20, 95),
             defaultPageSize = enumValueOr(props.getProperty("defaultPageSize"), PageSizeOption.A4),
             defaultImageMargin = enumValueOr(props.getProperty("defaultImageMargin"), ImageMarginOption.NORMAL),
             defaultSaveFolder = props.getProperty("defaultSaveFolder")?.takeIf { it.isNotBlank() },
@@ -156,6 +149,7 @@ class DesktopSettingsRepository {
             setProperty("sortAscending", s.sortAscending.toString())
             setProperty("rememberLastPage", s.rememberLastPage.toString())
             setProperty("compressionLevel", s.compressionLevel.name)
+            setProperty("compressionQualityPercent", s.compressionQualityPercent.toString())
             setProperty("defaultPageSize", s.defaultPageSize.name)
             setProperty("defaultImageMargin", s.defaultImageMargin.name)
             setProperty("defaultSaveFolder", s.defaultSaveFolder.orEmpty())
@@ -307,7 +301,7 @@ object DesktopFileHelper {
             val dir = File(folder.path)
             if (!dir.exists() || !dir.isDirectory) continue
             dir.listFiles()?.forEach { child ->
-                if (!child.isFile) return@forEach
+                if (!child.isFile || child.isHidden || child.name.startsWith(".") || child.name.startsWith("._")) return@forEach
                 val type = DocumentType.fromMimeOrName(null, child.name)
                 if (type == DocumentType.UNKNOWN) return@forEach
                 val abs = child.absolutePath
@@ -346,6 +340,7 @@ object DesktopFileHelper {
             val chooser = JFileChooser().apply {
                 dialogTitle = title
                 fileSelectionMode = JFileChooser.FILES_ONLY
+                isFileHidingEnabled = true
                 if (allowedExtensions.isNotEmpty()) {
                     val label = allowedExtensions.joinToString(", ") { "*.$it" }
                     fileFilter = FileNameExtensionFilter("Supported Files ($label)", *allowedExtensions.toTypedArray())
@@ -357,8 +352,8 @@ object DesktopFileHelper {
         } else {
             val dialog = FileDialog(null as Frame?, title, FileDialog.LOAD).apply {
                 filenameFilter = FilenameFilter { _, name ->
-                    val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-                    ext in allowedExtensions
+                    !name.startsWith(".") && !name.startsWith("._") &&
+                        name.substringAfterLast('.', "").lowercase(Locale.US) in allowedExtensions
                 }
                 isVisible = true
             }
@@ -379,6 +374,7 @@ object DesktopFileHelper {
             val chooser = JFileChooser().apply {
                 dialogTitle = title
                 fileSelectionMode = JFileChooser.FILES_ONLY
+                isFileHidingEnabled = true
                 isMultiSelectionEnabled = true
                 if (allowedExtensions.isNotEmpty()) {
                     val label = allowedExtensions.joinToString(", ") { "*.$it" }
@@ -392,8 +388,8 @@ object DesktopFileHelper {
             val dialog = FileDialog(null as Frame?, title, FileDialog.LOAD).apply {
                 isMultipleMode = true
                 filenameFilter = FilenameFilter { _, name ->
-                    val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-                    ext in allowedExtensions
+                    !name.startsWith(".") && !name.startsWith("._") &&
+                        name.substringAfterLast('.', "").lowercase(Locale.US) in allowedExtensions
                 }
                 isVisible = true
             }

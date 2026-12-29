@@ -169,6 +169,14 @@ object DesktopPdfEngine {
     }
 
     fun compressPdf(pdfBytes: ByteArray, level: CompressionLevel): CompressionResult {
+        val qualityPercent = (level.jpegQuality * 100f).roundToInt().coerceIn(20, 95)
+        return compressPdfWithQuality(pdfBytes, qualityPercent)
+    }
+
+    fun compressPdfWithQuality(pdfBytes: ByteArray, qualityPercent: Int): CompressionResult {
+        val q = qualityPercent.coerceIn(20, 95)
+        val jpegQuality = q / 100f
+        val maxDim = (800 + ((q - 20) * 1400 / 75)).coerceIn(800, 2200)
         var recompressedCount = 0
         val outBytes = PDDocument.load(ByteArrayInputStream(pdfBytes)).use { doc ->
             for (page in doc.pages) {
@@ -177,8 +185,8 @@ object DesktopPdfEngine {
                     val xobj = runCatching { resources.getXObject(name) }.getOrNull()
                     if (xobj is PDImageXObject) {
                         val img = runCatching { xobj.image }.getOrNull() ?: continue
-                        val scaled = downscaleBufferedImage(img, level.maxImageDimension)
-                        val compressed = JPEGFactory.createFromImage(doc, scaled, level.jpegQuality)
+                        val scaled = downscaleBufferedImage(img, maxDim)
+                        val compressed = JPEGFactory.createFromImage(doc, scaled, jpegQuality)
                         resources.put(name, compressed)
                         recompressedCount++
                     }

@@ -266,9 +266,9 @@ class SharedEnginesTest {
         assertEquals("https://example.com/app.exe", info.windowsExeUrl)
         assertEquals("https://example.com/app.dmg", info.macDmgUrl)
         assertNotNull(AppChangelog.currentRelease)
-        assertEquals(41, AppChangelog.CURRENT_VERSION_CODE)
-        assertEquals("4.0.1", AppChangelog.CURRENT_VERSION_NAME)
-        assertFalse(AppChangelog.shouldShowOnLaunch(41))
+        assertEquals(AppChangelog.CURRENT_VERSION_CODE, AppChangelog.currentRelease.versionCode)
+        assertEquals(AppChangelog.CURRENT_VERSION_NAME, AppChangelog.currentRelease.versionName)
+        assertFalse(AppChangelog.shouldShowOnLaunch(AppChangelog.CURRENT_VERSION_CODE))
     }
 
     @Test

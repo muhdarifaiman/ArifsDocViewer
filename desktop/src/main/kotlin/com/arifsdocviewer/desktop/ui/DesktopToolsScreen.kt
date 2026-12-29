@@ -28,8 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.BrandingWatermark
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.BrandingWatermark
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Compress
@@ -175,7 +175,7 @@ fun DesktopToolFlowScreen(
     var pageOps by remember { mutableStateOf<List<PageOperation>>(emptyList()) }
 
     var splitRanges by remember { mutableStateOf("1-2") }
-    var compressionLevel by remember { mutableStateOf(settings.compressionLevel) }
+    var compressionQuality by remember { mutableIntStateOf(settings.compressionQualityPercent) }
     var pageSize by remember { mutableStateOf(settings.defaultPageSize) }
     var imageMargin by remember { mutableStateOf(settings.defaultImageMargin) }
     var watermarkConfig by remember { mutableStateOf(WatermarkConfig()) }
@@ -270,7 +270,9 @@ fun DesktopToolFlowScreen(
                     }
                     DesktopPdfTool.COMPRESS_PDF -> {
                         val file = selectedFiles.firstOrNull() ?: error("Choose a PDF first.")
-                        val res = withContext(Dispatchers.Default) { DesktopPdfEngine.compressPdf(file.readBytes(), compressionLevel) }
+                        val res = withContext(Dispatchers.Default) {
+                            DesktopPdfEngine.compressPdfWithQuality(file.readBytes(), compressionQuality)
+                        }
                         listOf("compressed_${file.name}" to res.bytes)
                     }
                     DesktopPdfTool.JPG_TO_PDF -> {
@@ -431,6 +433,11 @@ fun DesktopToolFlowScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Choose Images (${imageFiles.size} selected)")
                         }
+                        DesktopConversionPagePreviewCard(
+                            pageSize = pageSize,
+                            marginOption = imageMargin,
+                            qualityPercent = settings.compressionQualityPercent,
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PageSizeOption.entries.forEach { opt ->
                                 FilterChip(selected = pageSize == opt, onClick = { pageSize = opt }, label = { Text(opt.label) })
@@ -585,7 +592,7 @@ fun DesktopToolFlowScreen(
                                                                 pageOps = mutable
                                                             },
                                                         ) {
-                                                            Icon(Icons.Outlined.RotateRight, contentDescription = "Rotate 90°")
+                                                            Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = "Rotate 90°")
                                                         }
                                                         IconButton(
                                                             enabled = pageOps.size > 1,
@@ -616,11 +623,13 @@ fun DesktopToolFlowScreen(
                                 }
                             }
                             DesktopPdfTool.COMPRESS_PDF -> {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    CompressionLevel.entries.forEach { lvl ->
-                                        FilterChip(selected = compressionLevel == lvl, onClick = { compressionLevel = lvl }, label = { Text(lvl.label) })
-                                    }
-                                }
+                                val origSize = selectedFiles.firstOrNull()?.length()?.coerceAtLeast(1L) ?: (10L * 1024L * 1024L)
+                                DesktopCompressionSliderCard(
+                                    qualityPercent = compressionQuality,
+                                    onQualityChange = { compressionQuality = it },
+                                    sampleOriginalSizeBytes = origSize,
+                                    sampleLabel = if (selectedFiles.isNotEmpty()) "Estimated output" else "Estimated (10 MB sample)",
+                                )
                             }
                             DesktopPdfTool.WATERMARK_PDF -> {
                                 OutlinedTextField(

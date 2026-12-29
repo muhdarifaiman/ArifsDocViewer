@@ -1,5 +1,6 @@
 package com.arifsdocviewer.desktop
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -78,21 +79,27 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.KeyShortcut
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.MenuBar
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -102,6 +109,8 @@ import com.arifsdocviewer.app.data.DocumentType
 import com.arifsdocviewer.app.data.FileSortField
 import com.arifsdocviewer.app.data.FilesViewMode
 import com.arifsdocviewer.app.data.RecentDocument
+import com.arifsdocviewer.app.engine.pdf.ImageMarginOption
+import com.arifsdocviewer.app.engine.pdf.PageSizeOption
 import com.arifsdocviewer.app.update.AppUpdaterCore
 import com.arifsdocviewer.app.update.DownloadProgress
 import com.arifsdocviewer.app.update.RemoteVersionInfo
@@ -113,8 +122,11 @@ import com.arifsdocviewer.desktop.data.DesktopOtaUpdater
 import com.arifsdocviewer.desktop.data.DesktopRecentFilesRepository
 import com.arifsdocviewer.desktop.data.DesktopSettings
 import com.arifsdocviewer.desktop.data.DesktopSettingsRepository
+import com.arifsdocviewer.desktop.data.DesktopThumbnailCache
 import com.arifsdocviewer.desktop.data.WatchedFolder
 import com.arifsdocviewer.desktop.ui.DesktopAppTheme
+import com.arifsdocviewer.desktop.ui.DesktopCompressionSliderCard
+import com.arifsdocviewer.desktop.ui.DesktopConversionPagePreviewCard
 import com.arifsdocviewer.desktop.ui.DesktopDocxViewerScreen
 import com.arifsdocviewer.desktop.ui.DesktopPdfTool
 import com.arifsdocviewer.desktop.ui.DesktopPdfViewerScreen
@@ -146,29 +158,111 @@ private sealed class DesktopScreen {
     data class ToolFlow(val tool: DesktopPdfTool, val files: List<File> = emptyList()) : DesktopScreen()
 }
 
-fun main(args: Array<String>) = application {
-    val initialFile = args.firstOrNull()?.let { File(it) }?.takeIf { it.exists() && it.isFile }
-    val windowState = rememberWindowState(width = 1140.dp, height = 760.dp)
-    val settingsRepo = remember { DesktopSettingsRepository() }
-    val recentsRepo = remember { DesktopRecentFilesRepository() }
-    val settings by settingsRepo.settings.collectAsState()
+private sealed interface DesktopMenuAction {
+    data object OpenFile : DesktopMenuAction
+    data object CloseDocument : DesktopMenuAction
+    data object CheckUpdates : DesktopMenuAction
+    data object OpenSettings : DesktopMenuAction
+    data object ShowFiles : DesktopMenuAction
+    data object ShowTools : DesktopMenuAction
+    data object ToggleViewMode : DesktopMenuAction
+    data class LaunchTool(val tool: DesktopPdfTool) : DesktopMenuAction
+}
 
-    var pendingOpenFile by remember { mutableStateOf(initialFile) }
-    var openFileRequestNonce by remember { mutableIntStateOf(0) }
+fun main(args: Array<String>) {
+    System.setProperty("apple.laf.useScreenMenuBar", "true")
+    System.setProperty("apple.awt.application.name", "ArifsDocViewer")
+    application {
+        val isMac = remember {
+            System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("mac")
+        }
+        val initialFile = args.firstOrNull()?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+        val windowState = rememberWindowState(width = 1140.dp, height = 760.dp)
+        val settingsRepo = remember { DesktopSettingsRepository() }
+        val recentsRepo = remember { DesktopRecentFilesRepository() }
+        val settings by settingsRepo.settings.collectAsState()
 
-    Window(
-        onCloseRequest = ::exitApplication,
-        state = windowState,
-        title = "ArifsDocViewer",
-        onKeyEvent = { event ->
-            if (event.type == KeyEventType.KeyDown && (event.isCtrlPressed || event.isMetaPressed) && event.key == Key.O) {
-                openFileRequestNonce++
-                true
-            } else {
-                false
+        var pendingOpenFile by remember { mutableStateOf(initialFile) }
+        var openFileRequestNonce by remember { mutableIntStateOf(0) }
+        var pendingMenuAction by remember { mutableStateOf<Pair<Int, DesktopMenuAction>?>(null) }
+        var menuActionNonce by remember { mutableIntStateOf(0) }
+        fun dispatchMenu(action: DesktopMenuAction) {
+            menuActionNonce++
+            pendingMenuAction = menuActionNonce to action
+        }
+
+        val appIcon = remember {
+            runCatching {
+                val stream = object {}.javaClass.classLoader.getResourceAsStream("icon.png")
+                stream?.use { javax.imageio.ImageIO.read(it) }?.let { img ->
+                    androidx.compose.ui.graphics.painter.BitmapPainter(img.toComposeImageBitmap())
+                }
+            }.getOrNull()
+        }
+
+        Window(
+            onCloseRequest = ::exitApplication,
+            state = windowState,
+            title = "ArifsDocViewer",
+            icon = appIcon,
+            onKeyEvent = { event ->
+                if (event.type == KeyEventType.KeyDown && (event.isCtrlPressed || event.isMetaPressed) && event.key == Key.O) {
+                    openFileRequestNonce++
+                    true
+                } else {
+                    false
+                }
+            },
+        ) {
+            MenuBar {
+                Menu("File") {
+                    Item(
+                        text = "Open…",
+                        shortcut = KeyShortcut(Key.O, meta = isMac, ctrl = !isMac),
+                        onClick = { dispatchMenu(DesktopMenuAction.OpenFile) },
+                    )
+                    Item(
+                        text = "Close Document",
+                        shortcut = KeyShortcut(Key.W, meta = isMac, ctrl = !isMac),
+                        onClick = { dispatchMenu(DesktopMenuAction.CloseDocument) },
+                    )
+                    Separator()
+                    Item(
+                        text = "Check for Updates…",
+                        onClick = { dispatchMenu(DesktopMenuAction.CheckUpdates) },
+                    )
+                    Item(
+                        text = "Settings…",
+                        shortcut = KeyShortcut(Key.Comma, meta = isMac, ctrl = !isMac),
+                        onClick = { dispatchMenu(DesktopMenuAction.OpenSettings) },
+                    )
+                }
+                Menu("View") {
+                    Item(
+                        text = "Files",
+                        shortcut = KeyShortcut(Key.One, meta = isMac, ctrl = !isMac),
+                        onClick = { dispatchMenu(DesktopMenuAction.ShowFiles) },
+                    )
+                    Item(
+                        text = "PDF Tools",
+                        shortcut = KeyShortcut(Key.Two, meta = isMac, ctrl = !isMac),
+                        onClick = { dispatchMenu(DesktopMenuAction.ShowTools) },
+                    )
+                    Separator()
+                    Item(
+                        text = "Toggle List / Thumbnail View",
+                        onClick = { dispatchMenu(DesktopMenuAction.ToggleViewMode) },
+                    )
+                }
+                Menu("Tools") {
+                    DesktopPdfTool.entries.forEach { tool ->
+                        Item(
+                            text = tool.title,
+                            onClick = { dispatchMenu(DesktopMenuAction.LaunchTool(tool)) },
+                        )
+                    }
+                }
             }
-        },
-    ) {
         DisposableEffect(window) {
             val dropTarget = DropTarget(
                 window,
@@ -214,9 +308,11 @@ fun main(args: Array<String>) = application {
                 recentsRepository = recentsRepo,
                 incomingFile = pendingOpenFile,
                 openFileRequestNonce = openFileRequestNonce,
+                pendingMenuAction = pendingMenuAction,
                 onConsumeIncomingFile = { pendingOpenFile = null },
             )
         }
+    }
     }
 }
 
@@ -228,6 +324,7 @@ private fun DesktopRoot(
     recentsRepository: DesktopRecentFilesRepository,
     incomingFile: File?,
     openFileRequestNonce: Int,
+    pendingMenuAction: Pair<Int, DesktopMenuAction>?,
     onConsumeIncomingFile: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -260,6 +357,41 @@ private fun DesktopRoot(
     LaunchedEffect(openFileRequestNonce) {
         if (openFileRequestNonce > 0) {
             DesktopFileHelper.pickOpenFile()?.let(::openDocument)
+        }
+    }
+
+    LaunchedEffect(pendingMenuAction) {
+        val action = pendingMenuAction?.second ?: return@LaunchedEffect
+        when (action) {
+            DesktopMenuAction.OpenFile -> DesktopFileHelper.pickOpenFile()?.let(::openDocument)
+            DesktopMenuAction.CloseDocument -> {
+                if (currentScreen !is DesktopScreen.Home) currentScreen = DesktopScreen.Home
+            }
+            DesktopMenuAction.CheckUpdates -> {
+                when (val res = AppUpdaterCore.checkForUpdate(UPDATE_VERSION_JSON_URL, AppChangelog.CURRENT_VERSION_CODE)) {
+                    is UpdateCheckResult.UpdateAvailable -> availableUpdate = res.info
+                    is UpdateCheckResult.UpToDate -> snackbar.showSnackbar("You're up to date (v${AppChangelog.CURRENT_VERSION_NAME})")
+                    is UpdateCheckResult.Error -> snackbar.showSnackbar(res.message)
+                }
+            }
+            DesktopMenuAction.OpenSettings -> currentScreen = DesktopScreen.Settings
+            DesktopMenuAction.ShowFiles -> {
+                activeTab = DesktopTab.FILES
+                currentScreen = DesktopScreen.Home
+            }
+            DesktopMenuAction.ShowTools -> {
+                activeTab = DesktopTab.TOOLS
+                currentScreen = DesktopScreen.Home
+            }
+            DesktopMenuAction.ToggleViewMode -> {
+                settingsRepository.update {
+                    val nextMode = if (it.filesViewMode == FilesViewMode.LIST) FilesViewMode.THUMBNAIL else FilesViewMode.LIST
+                    it.copy(filesViewMode = nextMode)
+                }
+            }
+            is DesktopMenuAction.LaunchTool -> {
+                currentScreen = DesktopScreen.ToolFlow(action.tool)
+            }
         }
     }
 
@@ -675,12 +807,36 @@ private fun DesktopDocRow(
     onDelete: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
+    val pdfThumb by produceState<ImageBitmap?>(null, doc.uriString, doc.type) {
+        if (doc.type == DocumentType.PDF) {
+            value = DesktopThumbnailCache.getOrRenderPdfPage1(File(doc.uriString))
+        }
+    }
     Card(
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth().clickable { onOpen(doc) },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(14.dp)) {
-            Icon(docIcon(doc.type), null, tint = MaterialTheme.colorScheme.primary)
+            Box(
+                modifier = Modifier
+                    .size(width = 40.dp, height = 52.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                val thumb = pdfThumb
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = doc.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(docIcon(doc.type), null, tint = MaterialTheme.colorScheme.primary)
+                }
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -714,19 +870,53 @@ private fun DesktopDocCard(
     onDelete: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
+    val pdfThumb by produceState<ImageBitmap?>(null, doc.uriString, doc.type) {
+        if (doc.type == DocumentType.PDF) {
+            value = DesktopThumbnailCache.getOrRenderPdfPage1(File(doc.uriString))
+        }
+    }
     Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { onOpen(doc) }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Badge { Text(doc.type.shortBadge) }
-                Box {
-                    IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Outlined.MoreVert, null, modifier = Modifier.size(18.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (doc.isPinned) Icon(Icons.Outlined.PushPin, null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                    Box {
+                        IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Outlined.MoreVert, null, modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text(if (doc.isPinned) "Unpin" else "Pin to Top") }, onClick = { menu = false; onTogglePin(doc) })
+                            DropdownMenuItem(text = { Text("Show in Folder") }, onClick = { menu = false; onRevealInFolder(doc) })
+                            DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
+                        }
                     }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text(if (doc.isPinned) "Unpin" else "Pin to Top") }, onClick = { menu = false; onTogglePin(doc) })
-                        DropdownMenuItem(text = { Text("Show in Folder") }, onClick = { menu = false; onRevealInFolder(doc) })
-                        DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
-                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(132.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                val thumb = pdfThumb
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = doc.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        docIcon(doc.type),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp),
+                    )
                 }
             }
             Text(doc.displayName, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -812,6 +1002,45 @@ private fun DesktopSettingsScreen(
 
             item {
                 Card(Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(16.dp)) {
+                        Text("Conversion & PDF Defaults", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        DesktopConversionPagePreviewCard(
+                            pageSize = settings.defaultPageSize,
+                            marginOption = settings.defaultImageMargin,
+                            qualityPercent = settings.compressionQualityPercent,
+                        )
+                        Text("Default JPG to PDF Page Size", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PageSizeOption.entries.forEach { option ->
+                                FilterChip(
+                                    selected = settings.defaultPageSize == option,
+                                    onClick = { settingsRepository.update { it.copy(defaultPageSize = option) } },
+                                    label = { Text(option.label) },
+                                )
+                            }
+                        }
+                        Text("Default Image Margin", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ImageMarginOption.entries.forEach { option ->
+                                FilterChip(
+                                    selected = settings.defaultImageMargin == option,
+                                    onClick = { settingsRepository.update { it.copy(defaultImageMargin = option) } },
+                                    label = { Text(option.label) },
+                                )
+                            }
+                        }
+                        DesktopCompressionSliderCard(
+                            qualityPercent = settings.compressionQualityPercent,
+                            onQualityChange = { quality ->
+                                settingsRepository.update { it.copy(compressionQualityPercent = quality) }
+                            },
+                        )
+                    }
+                }
+            }
+
+            item {
+                Card(Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             Text("Watched Folders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -829,6 +1058,13 @@ private fun DesktopSettingsScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text("Add Folder")
                             }
+                        }
+                        if (settings.watchedFolders.isEmpty()) {
+                            Text(
+                                "No folders linked. Open files directly or add a folder here if you want it indexed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         settings.watchedFolders.forEach { folder ->
                             Row(verticalAlignment = Alignment.CenterVertically) {

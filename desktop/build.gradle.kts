@@ -36,18 +36,28 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe)
             packageName = "ArifsDocViewer"
-            packageVersion = "4.0.1"
-            includeAllModules = true
+            packageVersion = "4.0.2"
+            modules(
+                "java.desktop",
+                "java.instrument",
+                "java.logging",
+                "java.naming",
+                "java.xml",
+                "jdk.crypto.ec",
+                "jdk.unsupported",
+            )
             description = "Minimal Document Viewer, Light Editor & Offline PDF Toolkit"
             vendor = "ArifsDocViewer"
 
             macOS {
                 bundleID = "com.arifsdocviewer.desktop"
+                iconFile.set(project.file("src/main/resources/icon.icns"))
             }
             windows {
                 menuGroup = "ArifsDocViewer"
                 upgradeUuid = "9a616027-8c76-4df0-9adc-76a5273dca93"
                 perUserInstall = true
+                iconFile.set(project.file("src/main/resources/icon.ico"))
             }
         }
     }

@@ -394,7 +394,7 @@ object SafFileHelper {
                     val children = dir.listFiles() ?: return
                     for (child in children) {
                         if (results.size >= maxResults) break
-                        if (child.name.startsWith(".")) continue
+                        if (child.isHidden || child.name.startsWith(".") || child.name.startsWith("._")) continue
                         if (child.isDirectory && depth < 1) {
                             collect(child, depth + 1)
                         } else if (child.isFile) {
@@ -448,10 +448,11 @@ object SafFileHelper {
                 if (results.size >= maxResults) return
                 for (child in dir.listFiles()) {
                     if (results.size >= maxResults) break
+                    val name = child.name ?: continue
+                    if (name.startsWith(".") || name.startsWith("._")) continue
                     if (child.isDirectory && depth < 1) {
                         collect(child, depth + 1)
                     } else if (child.isFile) {
-                        val name = child.name ?: continue
                         val type = DocumentType.fromMimeOrName(child.type, name)
                         if (type != DocumentType.UNKNOWN) {
                             val mod = child.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -504,6 +505,7 @@ object SafFileHelper {
                 while (cursor.moveToNext() && results.size < 150) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: continue
+                    if (name.startsWith(".") || name.startsWith("._")) continue
                     val mime = cursor.getString(mimeCol)
                     val type = DocumentType.fromMimeOrName(mime, name)
                     if (type != DocumentType.UNKNOWN) {

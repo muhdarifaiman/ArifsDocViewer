@@ -12,8 +12,8 @@ android {
         applicationId = "com.arifsdocviewer.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 41
-        versionName = "4.0.1"
+        versionCode = 42
+        versionName = "4.0.2"
 
         buildConfigField(
             "String",
