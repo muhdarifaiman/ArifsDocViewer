@@ -12,8 +12,8 @@ android {
         applicationId = "com.arifsdocviewer.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 34
-        versionName = "3.2"
+        versionCode = 40
+        versionName = "4.0"
 
         buildConfigField(
             "String",
@@ -87,6 +87,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":shared"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

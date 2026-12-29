@@ -10,139 +10,17 @@ import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import com.tom_roush.pdfbox.util.Matrix
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.util.UUID
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class PdfShapeType(val label: String) {
-    RECTANGLE("Box"),
-    ARROW("Arrow"),
-    REDACT_BOX("Redact"),
-}
-
-enum class PdfFontFamily(val label: String) {
-    SANS("Sans"),
-    SERIF("Serif"),
-    MONO("Mono"),
-}
-
-enum class PdfTextAlignment(val label: String) {
-    LEFT("Left"),
-    CENTER("Center"),
-    RIGHT("Right"),
-}
-
-sealed class PdfAnnotation {
-    abstract val id: String
-    abstract val pageIndex: Int
-
-    data class InkStroke(
-        override val id: String = UUID.randomUUID().toString(),
-        override val pageIndex: Int,
-        val points: List<Pair<Float, Float>>, // normalized 0..1 (x, y from top-left)
-        val colorArgb: Int,
-        val strokeWidthNorm: Float = 0.005f,
-        val isHighlighter: Boolean = false,
-        val alpha: Float = if (isHighlighter) 0.35f else 1f,
-    ) : PdfAnnotation()
-
-    data class TextNote(
-        override val id: String = UUID.randomUUID().toString(),
-        override val pageIndex: Int,
-        val xNorm: Float, // top-left X of text box (0..1)
-        val yNorm: Float, // top-left Y of text box (0..1)
-        val widthNorm: Float = 0.46f,
-        val text: String,
-        val colorArgb: Int,
-        val fontSizePt: Float = 14f,
-        val fontFamily: PdfFontFamily = PdfFontFamily.SANS,
-        val isBold: Boolean = false,
-        val isItalic: Boolean = false,
-        val hasBackground: Boolean = true,
-        val textAlignment: PdfTextAlignment = PdfTextAlignment.LEFT,
-    ) : PdfAnnotation()
-
-    data class ShapeItem(
-        override val id: String = UUID.randomUUID().toString(),
-        override val pageIndex: Int,
-        val startXNorm: Float,
-        val startYNorm: Float,
-        val endXNorm: Float,
-        val endYNorm: Float,
-        val shapeType: PdfShapeType,
-        val colorArgb: Int,
-        val strokeWidthNorm: Float = 0.004f,
-        val alpha: Float = 1f,
-    ) : PdfAnnotation()
-
-    data class SignatureStamp(
-        override val id: String = UUID.randomUUID().toString(),
-        override val pageIndex: Int,
-        val xNorm: Float,
-        val yNorm: Float,
-        val widthNorm: Float = 0.34f,
-        val heightNorm: Float = 0.12f,
-        val strokes: List<List<Pair<Float, Float>>>, // each stroke in 0..1 box coords
-        val colorArgb: Int = 0xFF0F172A.toInt(),
-        val strokeWidthNorm: Float = 0.0032f,
-    ) : PdfAnnotation()
-
-    data class ImageStamp(
-        override val id: String = UUID.randomUUID().toString(),
-        override val pageIndex: Int,
-        val xNorm: Float,
-        val yNorm: Float,
-        val widthNorm: Float = 0.36f,
-        val heightNorm: Float = 0.24f,
-        val imageBytes: ByteArray,
-    ) : PdfAnnotation() {
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (other !is ImageStamp) return false
-            return id == other.id &&
-                pageIndex == other.pageIndex &&
-                xNorm == other.xNorm &&
-                yNorm == other.yNorm &&
-                widthNorm == other.widthNorm &&
-                heightNorm == other.heightNorm &&
-                imageBytes.contentEquals(other.imageBytes)
-        }
-
-        override fun hashCode(): Int {
-            var result = id.hashCode()
-            result = 31 * result + pageIndex
-            result = 31 * result + xNorm.hashCode()
-            result = 31 * result + yNorm.hashCode()
-            result = 31 * result + widthNorm.hashCode()
-            result = 31 * result + heightNorm.hashCode()
-            result = 31 * result + imageBytes.contentHashCode()
-            return result
-        }
-    }
-}
-
 object PdfAnnotationEngine {
 
     fun encodeSignatureStrokes(strokes: List<List<Pair<Float, Float>>>): String =
-        strokes.filter { it.size >= 2 }.joinToString(";") { stroke ->
-            stroke.joinToString(",") { (x, y) -> "$x:$y" }
-        }
+        PdfAnnotationUtils.encodeSignatureStrokes(strokes)
 
-    fun decodeSignatureStrokes(encoded: String?): List<List<Pair<Float, Float>>> {
-        if (encoded.isNullOrBlank()) return emptyList()
-        return encoded.split(";").mapNotNull { strokeStr ->
-            val pts = strokeStr.split(",").mapNotNull { ptStr ->
-                val parts = ptStr.split(":")
-                if (parts.size == 2) {
-                    val x = parts[0].toFloatOrNull()
-                    val y = parts[1].toFloatOrNull()
-                    if (x != null && y != null) x to y else null
-                } else null
-            }
-            if (pts.size >= 2) pts else null
-        }
-    }
+    fun decodeSignatureStrokes(encoded: String?): List<List<Pair<Float, Float>>> =
+        PdfAnnotationUtils.decodeSignatureStrokes(encoded)
 
     /**
      * Wraps plain text into lines that fit within [maxCharsPerLine], respecting explicit newlines

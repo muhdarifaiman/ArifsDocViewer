@@ -1,4 +1,4 @@
-name: Android Release
+name: Multi-Platform Release
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  release-android:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -45,7 +45,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon
+        run: ./gradlew :app:assembleRelease --no-daemon
 
       - name: Prepare app-release.apk and version.json
         env:
@@ -78,7 +78,7 @@ jobs:
           repo = sys.argv[4]
 
           release_notes = f"ArifsDocViewer v{version_name} release."
-          changelog_path = pathlib.Path("app/src/main/java/com/arifsdocviewer/app/data/AppChangelog.kt")
+          changelog_path = pathlib.Path("shared/src/main/kotlin/com/arifsdocviewer/app/data/AppChangelog.kt")
           if changelog_path.exists():
               text = changelog_path.read_text(encoding="utf-8")
               match = re.search(
@@ -103,9 +103,7 @@ jobs:
               f.write("\n")
           PYEOF
 
-          cat release-assets/version.json
-
-      - name: Upload GitHub Release assets
+      - name: Upload Android Release assets
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VERSION_NAME) }}
@@ -113,3 +111,50 @@ jobs:
           files: |
             release-assets/app-release.apk
             release-assets/version.json
+
+  release-desktop:
+    needs: release-android
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            task: :desktop:packageMsi
+            ext: msi
+            asset_name: ArifsDocViewer-windows.msi
+          - os: macos-latest
+            task: :desktop:packageDmg
+            ext: dmg
+            asset_name: ArifsDocViewer-macos.dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Build native installer (${{ matrix.asset_name }})
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          ./gradlew ${{ matrix.task }} --no-daemon
+          mkdir -p desktop-assets
+          FOUND=$(find desktop/build/compose/binaries -type f -name "*.${{ matrix.ext }}" | head -n 1)
+          if [ -z "$FOUND" ]; then
+            echo "::error::No .${{ matrix.ext }} installer produced"
+            exit 1
+          fi
+          cp "$FOUND" "desktop-assets/${{ matrix.asset_name }}"
+          VERSION_NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload Desktop installer to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VERSION_NAME) }}
+          files: desktop-assets/${{ matrix.asset_name }}

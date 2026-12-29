@@ -19,10 +19,25 @@ data class ReleaseChangelog(
  */
 object AppChangelog {
 
-    const val CURRENT_VERSION_CODE = 34
-    const val CURRENT_VERSION_NAME = "3.2"
+    const val CURRENT_VERSION_CODE = 40
+    const val CURRENT_VERSION_NAME = "4.0"
 
     val allReleases: List<ReleaseChangelog> = listOf(
+        ReleaseChangelog(
+            versionCode = 40,
+            versionName = "4.0",
+            headline = "What's new in v4.0",
+            items = listOf(
+                ChangelogItem(
+                    title = "macOS & Windows Desktop Apps",
+                    detail = "ArifsDocViewer now runs natively on macOS (.dmg) and Windows (.msi / .exe) with full PDF, Word, Excel/CSV, and PowerPoint viewing, editing, annotations, PDF tools, and drag-and-drop support.",
+                ),
+                ChangelogItem(
+                    title = "Shared Multi-Platform Core",
+                    detail = "Unified Office document engines, PDF page math, and self-hosted update checking across Android, macOS, and Windows.",
+                ),
+            ),
+        ),
         ReleaseChangelog(
             versionCode = 34,
             versionName = "3.2",

@@ -28,56 +28,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.min
 
-data class PageOperation(
-    val originalIndex: Int, // 0-indexed
-    val extraRotationDegrees: Int = 0, // 0, 90, 180, 270
-)
-
-enum class CompressionLevel(
-    val label: String,
-    val description: String,
-    val jpegQuality: Float,
-    val maxImageDimension: Int,
-) {
-    LOW("Light Compression", "Best visual quality, smaller savings", 0.82f, 2000),
-    MEDIUM("Balanced", "Good quality & noticeable size reduction", 0.60f, 1400),
-    HIGH("Strong Compression", "Smallest file size for sharing", 0.38f, 960),
-}
-
-enum class PageSizeOption(val label: String) {
-    A4("A4 Portrait"),
-    LETTER("US Letter"),
-    FIT_IMAGE("Fit to Image"),
-}
-
-enum class ImageMarginOption(val label: String, val marginPoints: Float) {
-    NONE("No Margin", 0f),
-    NORMAL("Normal Margin", 24f),
-}
-
-enum class WatermarkPosition(val label: String) {
-    DIAGONAL_CENTER("Center"),
-    TILED("Tiled Grid"),
-    TOP_HEADER("Top"),
-    BOTTOM_FOOTER("Bottom"),
-}
-
-data class WatermarkConfig(
-    val text: String = "CONFIDENTIAL",
-    val colorArgb: Int = 0xFF505A6E.toInt(),
-    val opacity: Float = 0.25f,
-    val rotationDegrees: Float = 38f,
-    val fontSizeScale: Float = 1.0f,
-    val position: WatermarkPosition = WatermarkPosition.DIAGONAL_CENTER,
-    val addPageNumbers: Boolean = true,
-)
-
-data class CompressionResult(
-    val bytes: ByteArray,
-    val originalSizeBytes: Int,
-    val compressedSizeBytes: Int,
-    val imagesRecompressed: Int,
-)
+/**
+ * Pure offline PDF utilities powered by pdfbox-android and Android PdfRenderer.
+ */
 
 data class RepairResult(
     val bytes: ByteArray,

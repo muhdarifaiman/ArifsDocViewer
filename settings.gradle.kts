@@ -23,4 +23,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ArifsDocViewer"
+include(":shared")
 include(":app")
+include(":desktop")
