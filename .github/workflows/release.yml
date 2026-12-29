@@ -47,10 +47,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Prepare app-release.apk and version.json
-        env:
-          TAG_NAME: ${{ github.ref_name }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+      - name: Prepare app-release.apk
         run: |
           mkdir -p release-assets
           APK_SOURCE=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
@@ -59,7 +56,94 @@ jobs:
             exit 1
           fi
           cp "$APK_SOURCE" release-assets/app-release.apk
+          VERSION_NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          if [ -z "$VERSION_NAME" ]; then
+            echo "::error::Failed to extract versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
 
+      - name: Upload Android Release APK
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VERSION_NAME) }}
+          generate_release_notes: true
+          files: |
+            release-assets/app-release.apk
+
+  release-desktop:
+    needs: release-android
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            tasks: ":desktop:packageMsi :desktop:packageExe"
+            platform: windows
+          - os: macos-latest
+            tasks: ":desktop:packageDmg"
+            platform: macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Build native installers (${{ matrix.platform }})
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          ./gradlew ${{ matrix.tasks }} --no-daemon
+          mkdir -p desktop-assets
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            MSI_FOUND=$(find desktop/build/compose/binaries -type f -name "*.msi" | head -n 1)
+            EXE_FOUND=$(find desktop/build/compose/binaries -type f -name "*.exe" | head -n 1)
+            if [ -z "$MSI_FOUND" ]; then
+              echo "::error::No .msi installer produced"
+              exit 1
+            fi
+            if [ -z "$EXE_FOUND" ]; then
+              echo "::error::No .exe installer produced"
+              exit 1
+            fi
+            cp "$MSI_FOUND" "desktop-assets/ArifsDocViewer-windows.msi"
+            cp "$EXE_FOUND" "desktop-assets/ArifsDocViewer-windows.exe"
+          else
+            DMG_FOUND=$(find desktop/build/compose/binaries -type f -name "*.dmg" | head -n 1)
+            if [ -z "$DMG_FOUND" ]; then
+              echo "::error::No .dmg installer produced"
+              exit 1
+            fi
+            cp "$DMG_FOUND" "desktop-assets/ArifsDocViewer-macos.dmg"
+          fi
+          VERSION_NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload Desktop installers to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VERSION_NAME) }}
+          files: desktop-assets/*
+
+  publish-version-json:
+    needs: [release-android, release-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate version.json
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          mkdir -p release-assets
           VERSION_CODE=$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
           VERSION_NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
 
@@ -91,11 +175,15 @@ jobs:
                   if titles:
                       release_notes = "\n".join(f"• {t}" for t in titles)
 
+          base_download = f"https://github.com/{repo}/releases/latest/download"
           payload = {
               "versionCode": version_code,
               "versionName": version_name,
               "releaseNotes": release_notes,
-              "apkUrl": f"https://github.com/{repo}/releases/latest/download/app-release.apk",
+              "apkUrl": f"{base_download}/app-release.apk",
+              "windowsMsiUrl": f"{base_download}/ArifsDocViewer-windows.msi",
+              "windowsExeUrl": f"{base_download}/ArifsDocViewer-windows.exe",
+              "macDmgUrl": f"{base_download}/ArifsDocViewer-macos.dmg",
           }
 
           with open("release-assets/version.json", "w", encoding="utf-8") as f:
@@ -103,58 +191,9 @@ jobs:
               f.write("\n")
           PYEOF
 
-      - name: Upload Android Release assets
+      - name: Upload version.json to GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VERSION_NAME) }}
-          generate_release_notes: true
           files: |
-            release-assets/app-release.apk
             release-assets/version.json
-
-  release-desktop:
-    needs: release-android
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            task: :desktop:packageMsi
-            ext: msi
-            asset_name: ArifsDocViewer-windows.msi
-          - os: macos-latest
-            task: :desktop:packageDmg
-            ext: dmg
-            asset_name: ArifsDocViewer-macos.dmg
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-          cache: gradle
-
-      - name: Build native installer (${{ matrix.asset_name }})
-        shell: bash
-        run: |
-          chmod +x ./gradlew
-          ./gradlew ${{ matrix.task }} --no-daemon
-          mkdir -p desktop-assets
-          FOUND=$(find desktop/build/compose/binaries -type f -name "*.${{ matrix.ext }}" | head -n 1)
-          if [ -z "$FOUND" ]; then
-            echo "::error::No .${{ matrix.ext }} installer produced"
-            exit 1
-          fi
-          cp "$FOUND" "desktop-assets/${{ matrix.asset_name }}"
-          VERSION_NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
-          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-
-      - name: Upload Desktop installer to GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', env.VERSION_NAME) }}
-          files: desktop-assets/${{ matrix.asset_name }}

@@ -541,9 +541,13 @@ fun PdfViewerScreen(
         if (imgUri != null) {
             scope.launch {
                 val targetPage = currentPageZeroBased
-                val pageBmp = pageOps.getOrNull(targetPage)?.let { renderedPages.getOrNull(it.originalIndex) }
-                val pageW = (pageBmp?.width ?: 595).coerceAtLeast(1).toFloat()
-                val pageH = (pageBmp?.height ?: 842).coerceAtLeast(1).toFloat()
+                val pageOp = pageOps.getOrNull(targetPage)
+                val pageBmp = pageOp?.let { renderedPages.getOrNull(it.originalIndex) }
+                val swapDims = ((pageOp?.extraRotationDegrees ?: 0) % 180) != 0
+                val rawW = (pageBmp?.width ?: 595).coerceAtLeast(1).toFloat()
+                val rawH = (pageBmp?.height ?: 842).coerceAtLeast(1).toFloat()
+                val pageW = if (swapDims) rawH else rawW
+                val pageH = if (swapDims) rawW else rawH
                 val stamp = withContext(Dispatchers.IO) {
                     runCatching {
                         val raw = SafFileHelper.readBytes(context, imgUri)
@@ -593,9 +597,14 @@ fun PdfViewerScreen(
                     PdfRenderer(pfd).use { renderer ->
                         List(renderer.pageCount) { idx ->
                             renderer.openPage(idx).use { page ->
-                                val scale = 1.75f
-                                val w = (page.width * scale).toInt().coerceIn(200, 2048)
-                                val h = (page.height * scale).toInt().coerceIn(200, 2800)
+                                val baseScale = 1.75f
+                                val pageW = page.width.coerceAtLeast(1)
+                                val pageH = page.height.coerceAtLeast(1)
+                                val minScale = maxOf(200f / pageW, 200f / pageH, baseScale)
+                                val maxScale = minOf(2048f / pageW, 2800f / pageH)
+                                val effectiveScale = minOf(minScale, maxScale).coerceAtLeast(0.1f)
+                                val w = (pageW * effectiveScale).roundToInt().coerceIn(1, 2048)
+                                val h = (pageH * effectiveScale).roundToInt().coerceIn(1, 2800)
                                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                 bmp.eraseColor(Color.WHITE)
                                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -661,13 +670,57 @@ fun PdfViewerScreen(
         return bytes
     }
 
+    var isSaving by remember { mutableStateOf(false) }
+    var pendingExitAfterSaveAs by remember { mutableStateOf(false) }
+
     val saveAsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(DocumentType.PDF.mimeType),
     ) { destUri ->
-        if (destUri != null) {
+        val shouldExitAfter = pendingExitAfterSaveAs
+        pendingExitAfterSaveAs = false
+        if (destUri != null && !isSaving) {
             SafFileHelper.takePersistablePermissions(context, destUri)
             scope.launch {
-                feedback.showLoading("Saving copy…")
+                isSaving = true
+                try {
+                    feedback.showLoading("Saving copy…")
+                    val outBytes = try {
+                        withContext(Dispatchers.Default) { buildFinalPdfBytes() }
+                    } catch (e: Exception) {
+                        feedback.showError(e.message ?: "Failed to prepare PDF for saving")
+                        return@launch
+                    } ?: run {
+                        feedback.showError("Nothing to save")
+                        return@launch
+                    }
+                    val ok = SafFileHelper.writeBytes(context, destUri, outBytes)
+                    if (ok) {
+                        PdfThumbnailCache.invalidate(destUri.toString())
+                        onDocumentSaved(destUri)
+                        if (!shouldExitAfter) {
+                            loadPdfFromBytes(outBytes, isInitialLoad = false)
+                        }
+                        feedback.showSaved("Saved copy")
+                        if (shouldExitAfter) {
+                            delay(450L)
+                            onNavigateBack()
+                        }
+                    } else {
+                        feedback.showError("Could not write to selected location")
+                    }
+                } finally {
+                    isSaving = false
+                }
+            }
+        }
+    }
+
+    fun saveInPlace(exitAfter: Boolean = false) {
+        if (isSaving) return
+        scope.launch {
+            isSaving = true
+            try {
+                feedback.showLoading("Saving PDF…")
                 val outBytes = try {
                     withContext(Dispatchers.Default) { buildFinalPdfBytes() }
                 } catch (e: Exception) {
@@ -677,64 +730,48 @@ fun PdfViewerScreen(
                     feedback.showError("Nothing to save")
                     return@launch
                 }
-                val ok = SafFileHelper.writeBytes(context, destUri, outBytes)
+                val ok = SafFileHelper.writeBytes(context, uri, outBytes)
                 if (ok) {
-                    PdfThumbnailCache.invalidate(destUri.toString())
-                    onDocumentSaved(destUri)
-                    loadPdfFromBytes(outBytes, isInitialLoad = false)
-                    feedback.showSaved("Saved copy")
-                } else {
-                    feedback.showError("Could not write to selected location")
-                }
-            }
-        }
-    }
-
-    fun saveInPlace(exitAfter: Boolean = false) {
-        scope.launch {
-            feedback.showLoading("Saving PDF…")
-            val outBytes = try {
-                withContext(Dispatchers.Default) { buildFinalPdfBytes() }
-            } catch (e: Exception) {
-                feedback.showError(e.message ?: "Failed to prepare PDF for saving")
-                return@launch
-            } ?: run {
-                feedback.showError("Nothing to save")
-                return@launch
-            }
-            val ok = SafFileHelper.writeBytes(context, uri, outBytes)
-            if (ok) {
-                PdfThumbnailCache.invalidate(uri.toString())
-                loadPdfFromBytes(outBytes, isInitialLoad = false)
-                feedback.showSaved("Saved changes")
-                if (exitAfter) {
-                    delay(450L)
-                    onNavigateBack()
-                }
-            } else if (!settings.askWhereToSaveEveryTime && settings.defaultSaveFolderUri != null) {
-                val savedUri = SafFileHelper.saveToDefaultFolder(
-                    context,
-                    settings.defaultSaveFolderUri,
-                    "edited_$fileName",
-                    DocumentType.PDF.mimeType,
-                    outBytes,
-                )
-                if (savedUri != null) {
-                    PdfThumbnailCache.invalidate(savedUri.toString())
-                    onDocumentSaved(savedUri)
-                    loadPdfFromBytes(outBytes, isInitialLoad = false)
-                    feedback.showSaved("Saved to ${settings.defaultSaveFolderLabel}")
+                    PdfThumbnailCache.invalidate(uri.toString())
+                    if (!exitAfter) {
+                        loadPdfFromBytes(outBytes, isInitialLoad = false)
+                    }
+                    feedback.showSaved("Saved changes")
                     if (exitAfter) {
                         delay(450L)
                         onNavigateBack()
                     }
+                } else if (!settings.askWhereToSaveEveryTime && settings.defaultSaveFolderUri != null) {
+                    val savedUri = SafFileHelper.saveToDefaultFolder(
+                        context,
+                        settings.defaultSaveFolderUri,
+                        "edited_$fileName",
+                        DocumentType.PDF.mimeType,
+                        outBytes,
+                    )
+                    if (savedUri != null) {
+                        PdfThumbnailCache.invalidate(savedUri.toString())
+                        onDocumentSaved(savedUri)
+                        if (!exitAfter) {
+                            loadPdfFromBytes(outBytes, isInitialLoad = false)
+                        }
+                        feedback.showSaved("Saved to ${settings.defaultSaveFolderLabel}")
+                        if (exitAfter) {
+                            delay(450L)
+                            onNavigateBack()
+                        }
+                    } else {
+                        feedback.showInfo("Choose where to save copy")
+                        pendingExitAfterSaveAs = exitAfter
+                        saveAsLauncher.launch("edited_$fileName")
+                    }
                 } else {
-                    feedback.showInfo("Choose where to save copy")
+                    feedback.showInfo("Read-only file — choose Save As")
+                    pendingExitAfterSaveAs = exitAfter
                     saveAsLauncher.launch("edited_$fileName")
                 }
-            } else {
-                feedback.showInfo("Read-only file — choose Save As")
-                saveAsLauncher.launch("edited_$fileName")
+            } finally {
+                isSaving = false
             }
         }
     }
@@ -1561,7 +1598,7 @@ fun PdfViewerScreen(
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
-            LaunchedEffect(searchQuery, currentBytes) {
+            LaunchedEffect(searchQuery, currentBytes, hasPageEdits, pageOps) {
                 val q = searchQuery
                 val bytes = currentBytes
                 if (q.isBlank() || bytes == null) {
@@ -1572,7 +1609,8 @@ fun PdfViewerScreen(
                 delay(250L)
                 val found = runCatching {
                     withContext(Dispatchers.Default) {
-                        PdfToolsEngine.searchTextInPdf(bytes, q)
+                        val searchableBytes = if (hasPageEdits) buildFinalPdfBytes() ?: bytes else bytes
+                        PdfToolsEngine.searchTextInPdf(searchableBytes, q)
                     }
                 }.getOrDefault(emptyList())
                 matchingPages = found
@@ -2110,11 +2148,12 @@ private fun ZoomablePdfViewport(
             }
             // 2. Pinch-to-Zoom & Pan (dedicated slot active in BOTH Read and Annotate modes)
             .pointerInput(isAnnotating) {
-                val pass = if (isAnnotating) PointerEventPass.Initial else PointerEventPass.Main
+                val pass = PointerEventPass.Initial
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = pass)
+                    var workingZoom = latestZoom
                     var wasMultiTouch = false
-                    if (isAnnotating && currentEvent.changes.count { it.pressed } >= 2) {
+                    if (currentEvent.changes.count { it.pressed } >= 2) {
                         wasMultiTouch = true
                         currentEvent.changes.forEach { it.consume() }
                     }
@@ -2127,40 +2166,34 @@ private fun ZoomablePdfViewport(
                             val pan = event.calculatePan()
                             val centroid = event.calculateCentroid(useCurrent = true)
                             if (zoomChange != 1f || pan != Offset.Zero) {
-                                latestOnZoomChange(
-                                    ZoomPanMath.applyPinchZoom(
-                                        current = latestZoom,
-                                        zoomChange = zoomChange,
-                                        panX = pan.x,
-                                        panY = pan.y,
-                                        centroidX = centroid.x,
-                                        centroidY = centroid.y,
-                                        viewportWidth = viewportSize.width.toFloat(),
-                                        viewportHeight = viewportSize.height.toFloat(),
-                                    ),
+                                workingZoom = ZoomPanMath.applyPinchZoom(
+                                    current = workingZoom,
+                                    zoomChange = zoomChange,
+                                    panX = pan.x,
+                                    panY = pan.y,
+                                    centroidX = centroid.x,
+                                    centroidY = centroid.y,
+                                    viewportWidth = viewportSize.width.toFloat(),
+                                    viewportHeight = viewportSize.height.toFloat(),
                                 )
+                                latestOnZoomChange(workingZoom)
                             }
-                            if (isAnnotating) {
-                                event.changes.forEach { it.consume() }
-                            } else {
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            }
-                        } else if (isAnnotating && wasMultiTouch) {
-                            // Keep consuming until all fingers lift so staggered release after a pinch
-                            // never leaves a stray mark or opens a text box
                             event.changes.forEach { it.consume() }
-                        } else if (!isAnnotating && pressedCount == 1 && latestZoom.isZoomed && viewportSize.width > 0 && viewportSize.height > 0) {
+                        } else if (wasMultiTouch) {
+                            // Keep consuming until all fingers lift so staggered release after a pinch
+                            // never scrolls/turns pages or leaves a stray mark
+                            event.changes.forEach { it.consume() }
+                        } else if (!isAnnotating && pressedCount == 1 && workingZoom.isZoomed && viewportSize.width > 0 && viewportSize.height > 0) {
                             val pan = event.calculatePan()
                             if (pan != Offset.Zero) {
-                                latestOnZoomChange(
-                                    ZoomPanMath.applyPan(
-                                        current = latestZoom,
-                                        panX = pan.x,
-                                        panY = pan.y,
-                                        viewportWidth = viewportSize.width.toFloat(),
-                                        viewportHeight = viewportSize.height.toFloat(),
-                                    ),
+                                workingZoom = ZoomPanMath.applyPan(
+                                    current = workingZoom,
+                                    panX = pan.x,
+                                    panY = pan.y,
+                                    viewportWidth = viewportSize.width.toFloat(),
+                                    viewportHeight = viewportSize.height.toFloat(),
                                 )
+                                latestOnZoomChange(workingZoom)
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                             }
                         }
@@ -2233,7 +2266,16 @@ private fun PdfPageWithAnnotations(
 
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    val aspect = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()
+    val normalizedRotation = ((rotationDegrees.roundToInt() % 360) + 360) % 360
+    val displayBitmap = remember(bitmap, normalizedRotation) {
+        if (normalizedRotation == 0) {
+            bitmap
+        } else {
+            val matrix = android.graphics.Matrix().apply { postRotate(normalizedRotation.toFloat()) }
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }
+    }
+    val aspect = displayBitmap.width.toFloat() / displayBitmap.height.coerceAtLeast(1).toFloat()
 
     val latestPageAnnotations by rememberUpdatedState(pageAnnotations)
     val latestActiveTool by rememberUpdatedState(activeTool)
@@ -2450,12 +2492,10 @@ private fun PdfPageWithAnnotations(
                 ),
         ) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = displayBitmap.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.FillBounds,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .rotate(rotationDegrees),
+                modifier = Modifier.fillMaxSize(),
             )
 
             // Vector annotations overlay (ink, highlighter, shapes)

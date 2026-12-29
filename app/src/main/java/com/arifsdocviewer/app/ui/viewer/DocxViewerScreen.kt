@@ -1,6 +1,5 @@
 package com.arifsdocviewer.app.ui.viewer
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -135,10 +134,29 @@ fun DocxViewerScreen(
         }
     }
 
+    LaunchedEffect(searchQuery, matchingIndices) {
+        if (searchQuery.isNotBlank() && matchingIndices.isNotEmpty()) {
+            val targetIdx = matchCursor.coerceIn(0, matchingIndices.lastIndex)
+            matchCursor = targetIdx
+            listState.animateScrollToItem(matchingIndices[targetIdx])
+        } else {
+            matchCursor = 0
+        }
+    }
+
     LaunchedEffect(uri) {
         isLoading = true
         errorMessage = null
         isPermissionError = false
+        originalBytes = null
+        blocks = emptyList()
+        isEditMode = false
+        selectedIndex = -1
+        hasUnsavedChanges = false
+        showUnsavedDialog = false
+        searchVisible = false
+        searchQuery = ""
+        matchCursor = 0
         try {
             val bytes = SafFileHelper.readBytes(context, uri)
             val parsed = withContext(Dispatchers.Default) { DocxEngine.parse(bytes) }
@@ -564,7 +582,9 @@ fun DocxViewerScreen(
                                             DocxTableView(
                                                 table = block,
                                                 isEditMode = isEditMode,
+                                                onSelect = { selectedIndex = index },
                                                 onCellEdited = { r, c, value ->
+                                                    selectedIndex = index
                                                     val updatedRows = block.rows.mapIndexed { rIdx, row ->
                                                         if (rIdx != r) row else row.mapIndexed { cIdx, cell ->
                                                             if (cIdx == c) value else cell
@@ -580,7 +600,7 @@ fun DocxViewerScreen(
 
                                         is DocxBlock.ImageBlock -> {
                                             val bitmap = remember(block.id) {
-                                                BitmapFactory.decodeByteArray(block.bytes, 0, block.bytes.size)
+                                                SafFileHelper.decodeUprightBitmap(block.bytes, maxDim = 1800)
                                             }
                                             if (bitmap != null) {
                                                 Image(
@@ -606,12 +626,14 @@ fun DocxViewerScreen(
 private fun DocxTableView(
     table: DocxBlock.Table,
     isEditMode: Boolean,
+    onSelect: () -> Unit,
     onCellEdited: (row: Int, col: Int, value: String) -> Unit,
 ) {
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable { onSelect() }
             .horizontalScroll(rememberScrollState()),
     ) {
         table.rows.forEachIndexed { rIdx, row ->
@@ -621,12 +643,16 @@ private fun DocxTableView(
                         modifier = Modifier
                             .width(140.dp)
                             .border(0.5.dp, borderColor)
+                            .clickable { onSelect() }
                             .padding(8.dp),
                     ) {
                         if (isEditMode) {
                             BasicTextField(
                                 value = cell,
-                                onValueChange = { onCellEdited(rIdx, cIdx, it) },
+                                onValueChange = {
+                                    onSelect()
+                                    onCellEdited(rIdx, cIdx, it)
+                                },
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 ),

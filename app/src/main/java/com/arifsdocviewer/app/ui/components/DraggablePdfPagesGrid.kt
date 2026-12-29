@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,7 +33,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,12 +50,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.arifsdocviewer.app.engine.pdf.PageOperation
 import com.arifsdocviewer.app.ui.theme.ExpressiveMotion
 import com.arifsdocviewer.app.ui.theme.LocalMotionEnabled
+import kotlinx.coroutines.delay
 
 /**
  * Reusable PDF page organizer grid supporting press-and-hold drag-and-drop reordering,
@@ -73,10 +78,27 @@ fun DraggablePdfPagesGrid(
     val currentOnUpdate by rememberUpdatedState(onUpdateOps)
     val currentOnMessage by rememberUpdatedState(onActionMessage)
 
+    val density = LocalDensity.current
+    val edgeThresholdPx = with(density) { 72.dp.toPx() }
+    val maxAutoScrollPx = with(density) { 14.dp.toPx() }
+
+    var draggingKey by remember { mutableStateOf<Int?>(null) }
     var draggingIndex by remember { mutableIntStateOf(-1) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var autoScrollVelocity by remember { mutableFloatStateOf(0f) }
     // Track cumulative visual rotation per originalIndex so 270 -> 360 spins forward smoothly
     val visualRotationMap = remember { mutableStateMapOf<Int, Float>() }
+
+    LaunchedEffect(draggingKey, autoScrollVelocity) {
+        if (draggingKey == null || autoScrollVelocity == 0f) return@LaunchedEffect
+        while (draggingKey != null && autoScrollVelocity != 0f) {
+            val consumed = gridState.scrollBy(autoScrollVelocity)
+            if (consumed != 0f) {
+                dragOffset = dragOffset.copy(y = dragOffset.y + consumed)
+            }
+            delay(16L)
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Text(
@@ -95,6 +117,7 @@ fun DraggablePdfPagesGrid(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
+                    var lastSwapTimeMs = 0L
                     detectDragGesturesAfterLongPress(
                         onDragStart = { startOffset ->
                             val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
@@ -103,38 +126,65 @@ fun DraggablePdfPagesGrid(
                             }
                             if (hit != null && hit.index in currentOps.indices) {
                                 draggingIndex = hit.index
+                                draggingKey = currentOps[hit.index].originalIndex
                                 dragOffset = Offset.Zero
+                                autoScrollVelocity = 0f
+                                lastSwapTimeMs = 0L
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
-                            if (draggingIndex !in currentOps.indices) return@detectDragGesturesAfterLongPress
+                            val activeKey = draggingKey ?: return@detectDragGesturesAfterLongPress
                             dragOffset += dragAmount
 
+                            val viewportH = size.height.toFloat()
+                            val py = change.position.y
+                            autoScrollVelocity = when {
+                                py < edgeThresholdPx -> {
+                                    val factor = ((edgeThresholdPx - py) / edgeThresholdPx).coerceIn(0f, 1f)
+                                    -maxAutoScrollPx * factor
+                                }
+                                py > viewportH - edgeThresholdPx -> {
+                                    val factor = ((py - (viewportH - edgeThresholdPx)) / edgeThresholdPx).coerceIn(0f, 1f)
+                                    maxAutoScrollPx * factor
+                                }
+                                else -> 0f
+                            }
+
                             val draggedItem = gridState.layoutInfo.visibleItemsInfo
-                                .firstOrNull { it.index == draggingIndex }
+                                .firstOrNull { it.key == activeKey }
                                 ?: return@detectDragGesturesAfterLongPress
+                            val fromIndex = draggedItem.index
+                            if (fromIndex !in currentOps.indices) return@detectDragGesturesAfterLongPress
+                            draggingIndex = fromIndex
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastSwapTimeMs < 120L) return@detectDragGesturesAfterLongPress
 
                             val centerX = draggedItem.offset.x + draggedItem.size.width / 2f + dragOffset.x
                             val centerY = draggedItem.offset.y + draggedItem.size.height / 2f + dragOffset.y
 
                             val targetItem = gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                                item.index != draggingIndex &&
-                                    centerX in item.offset.x.toFloat()..(item.offset.x + item.size.width).toFloat() &&
-                                    centerY in item.offset.y.toFloat()..(item.offset.y + item.size.height).toFloat()
+                                if (item.key == activeKey) return@firstOrNull false
+                                val insetX = item.size.width * 0.18f
+                                val insetY = item.size.height * 0.18f
+                                centerX in (item.offset.x + insetX)..(item.offset.x + item.size.width - insetX) &&
+                                    centerY in (item.offset.y + insetY)..(item.offset.y + item.size.height - insetY)
                             }
 
                             if (targetItem != null && targetItem.index in currentOps.indices) {
+                                val toIndex = targetItem.index
                                 val mutable = currentOps.toMutableList()
-                                val moved = mutable.removeAt(draggingIndex)
-                                mutable.add(targetItem.index, moved)
+                                val moved = mutable.removeAt(fromIndex)
+                                mutable.add(toIndex, moved)
                                 currentOnUpdate(mutable)
 
                                 val deltaX = (draggedItem.offset.x - targetItem.offset.x).toFloat()
                                 val deltaY = (draggedItem.offset.y - targetItem.offset.y).toFloat()
-                                draggingIndex = targetItem.index
+                                draggingIndex = toIndex
                                 dragOffset += Offset(deltaX, deltaY)
+                                lastSwapTimeMs = now
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         },
@@ -142,12 +192,16 @@ fun DraggablePdfPagesGrid(
                             if (draggingIndex >= 0) {
                                 currentOnMessage?.invoke("Moved page to position ${draggingIndex + 1}")
                             }
+                            draggingKey = null
                             draggingIndex = -1
                             dragOffset = Offset.Zero
+                            autoScrollVelocity = 0f
                         },
                         onDragCancel = {
+                            draggingKey = null
                             draggingIndex = -1
                             dragOffset = Offset.Zero
+                            autoScrollVelocity = 0f
                         },
                     )
                 },

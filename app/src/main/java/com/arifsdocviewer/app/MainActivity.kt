@@ -272,6 +272,30 @@ private fun ArifsDocViewerRoot(
         else -> null
     }
 
+    // Persist any transparent ExternalStorageProvider content:// -> live URI upgrades into RecentFilesRepository
+    // so Remove/Delete/Rename/Pin always operate on the exact stored URI key.
+    LaunchedEffect(recentDocs, syncedFolderDocs) {
+        if (recentDocs.isEmpty() || syncedFolderDocs.isEmpty()) return@LaunchedEffect
+        val syncedByUri = syncedFolderDocs.associateBy { it.uriString }
+        val syncedByNameSize = syncedFolderDocs.associateBy { it.displayName to it.sizeBytes }
+        val syncedByName = syncedFolderDocs.associateBy { it.displayName }
+        for (recent in recentDocs) {
+            if (recent.uriString.startsWith("content://com.android.externalstorage.documents/") &&
+                syncedByUri[recent.uriString] == null
+            ) {
+                val matchedLive = syncedByNameSize[recent.displayName to recent.sizeBytes]
+                    ?: if (recent.sizeBytes <= 0L) syncedByName[recent.displayName] else null
+                if (matchedLive != null && matchedLive.uriString != recent.uriString) {
+                    repository.renameRecent(
+                        oldUriString = recent.uriString,
+                        newUriString = matchedLive.uriString,
+                        newDisplayName = matchedLive.displayName,
+                    )
+                }
+            }
+        }
+    }
+
     // Unified document list: recents (with pin, lastOpened, lastPageIndex preserved) enriched with live folder timestamps.
     // If an older ExternalStorageProvider content:// recent matches a live synced file:// or tree document,
     // transparently upgrade to the readable live URI so expired grants never shadow working synced files.
@@ -281,6 +305,7 @@ private fun ArifsDocViewerRoot(
         val syncedByName = syncedFolderDocs.associateBy { it.displayName }
         val byUri = LinkedHashMap<String, RecentDocument>()
         recentDocs.forEach { recent ->
+            if (recent.uriString in hiddenSyncedUris) return@forEach
             val directLive = syncedByUri[recent.uriString]
             val isExternalSafDoc = recent.uriString.startsWith("content://com.android.externalstorage.documents/")
             val matchedLive = directLive ?: if (isExternalSafDoc) {
@@ -298,6 +323,7 @@ private fun ArifsDocViewerRoot(
             } else {
                 recent
             }
+            if (resolved.uriString in hiddenSyncedUris) return@forEach
             byUri.putIfAbsent(resolved.uriString, resolved)
         }
         val seenNameSize = byUri.values.map { it.displayName to it.sizeBytes }.toMutableSet()
@@ -365,34 +391,40 @@ private fun ArifsDocViewerRoot(
         activeTab = HomeTab.FILES
     }
 
-    fun openUri(uri: Uri) {
-        scope.launch {
-            // If an expired ExternalStorageProvider URI can be resolved to an accessible on-device File,
-            // upgrade it cleanly before opening and update Recents so future opens succeed immediately.
-            val effectiveUri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                if (uri.scheme != "file") {
-                    val directSafOk = runCatching {
-                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
-                    }.getOrDefault(false)
-                    if (!directSafOk) {
-                        SafFileHelper.resolveAccessibleFallbackFile(uri)?.let { file ->
-                            val upgraded = Uri.fromFile(file)
-                            repository.renameRecent(uri.toString(), upgraded.toString(), file.name)
-                            return@withContext upgraded
-                        }
+    suspend fun openUriInternal(uri: Uri, overridePageIndex: Int? = null) {
+        // If an expired ExternalStorageProvider URI can be resolved to an accessible on-device File,
+        // upgrade it cleanly before opening and update Recents so future opens succeed immediately.
+        val effectiveUri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (uri.scheme != "file") {
+                val directSafOk = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                }.getOrDefault(false)
+                if (!directSafOk) {
+                    SafFileHelper.resolveAccessibleFallbackFile(uri)?.let { file ->
+                        val upgraded = Uri.fromFile(file)
+                        repository.renameRecent(uri.toString(), upgraded.toString(), file.name)
+                        return@withContext upgraded
                     }
                 }
-                uri
             }
-            val meta = repository.recordOpened(effectiveUri)
-            val savedPage = repository.getLastPage(effectiveUri.toString())
-            currentScreen = AppScreen.Viewer(
-                uri = effectiveUri,
-                fileName = meta.displayName,
-                type = meta.type,
-                initialPageIndex = savedPage,
-            )
+            uri
         }
+        val meta = repository.recordOpened(effectiveUri)
+        if (overridePageIndex != null && overridePageIndex > 0) {
+            repository.updateLastPage(effectiveUri.toString(), overridePageIndex)
+        }
+        val savedPage = overridePageIndex?.takeIf { it > 0 }
+            ?: repository.getLastPage(effectiveUri.toString())
+        currentScreen = AppScreen.Viewer(
+            uri = effectiveUri,
+            fileName = meta.displayName,
+            type = meta.type,
+            initialPageIndex = savedPage,
+        )
+    }
+
+    fun openUri(uri: Uri) {
+        scope.launch { openUriInternal(uri) }
     }
 
     // Direct camera scanner launcher for Scan to PDF (skips intermediate page completely)
@@ -458,11 +490,26 @@ private fun ArifsDocViewerRoot(
                 onConsumeIncomingPayload()
             }
             is IncomingIntentPayload.MultipleFiles -> {
-                val targetTool = if (incomingPayload.mimeType?.startsWith("image/") == true) {
-                    PdfToolType.JPG_TO_PDF
+                val rawMime = incomingPayload.mimeType
+                    ?.takeUnless { it == "*/*" || it == "application/octet-stream" }
+                val allImages = if (rawMime != null) {
+                    rawMime.startsWith("image/")
                 } else {
-                    PdfToolType.MERGE_PDF
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val imageExts = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif", "heic", "heif")
+                        incomingPayload.uris.all { uri ->
+                            val resolved = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                            if (resolved != null && resolved != "*/*" && resolved != "application/octet-stream") {
+                                resolved.startsWith("image/")
+                            } else {
+                                val ext = SafFileHelper.getMetadata(context, uri).displayName
+                                    .substringAfterLast('.', "").lowercase()
+                                ext in imageExts
+                            }
+                        }
+                    }
                 }
+                val targetTool = if (allImages) PdfToolType.JPG_TO_PDF else PdfToolType.MERGE_PDF
                 activeTab = HomeTab.TOOLS
                 currentScreen = AppScreen.ToolFlow(targetTool, incomingPayload.uris)
                 onConsumeIncomingPayload()
@@ -481,10 +528,7 @@ private fun ArifsDocViewerRoot(
                 scope.launch {
                     val preservedPage = repository.getLastPage(stale)
                     repository.removeRecent(stale)
-                    openUri(uri)
-                    if (preservedPage > 0) {
-                        repository.updateLastPage(uri.toString(), preservedPage)
-                    }
+                    openUriInternal(uri, overridePageIndex = preservedPage.takeIf { it > 0 })
                 }
             } else {
                 openUri(uri)
@@ -614,16 +658,18 @@ private fun ArifsDocViewerRoot(
                                         onRenameFile = { doc, newName ->
                                             scope.launch {
                                                 homeFeedback.showLoading("Renaming…")
+                                                val cleanName = SafFileHelper.sanitizeFileName(newName)
                                                 val renamedUri = SafFileHelper.renameFile(
                                                     context = context,
                                                     uri = Uri.parse(doc.uriString),
-                                                    newName = newName,
+                                                    newName = cleanName,
                                                 )
                                                 if (renamedUri != null) {
+                                                    SafFileHelper.takePersistablePermissions(context, renamedUri)
                                                     PdfThumbnailCache.invalidate(doc.uriString)
-                                                    repository.renameRecent(doc.uriString, renamedUri.toString(), newName)
+                                                    repository.renameRecent(doc.uriString, renamedUri.toString(), cleanName)
                                                     syncNonce++
-                                                    homeFeedback.showSaved("Renamed to $newName")
+                                                    homeFeedback.showSaved("Renamed to $cleanName")
                                                 } else {
                                                     homeFeedback.showError("Cannot rename this file (read-only or name exists)")
                                                 }

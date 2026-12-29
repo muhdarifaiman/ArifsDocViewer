@@ -180,17 +180,39 @@ fun FilesScreen(
     var infoPageCount by remember { mutableStateOf<Int?>(null) }
     var infoLoadingPages by remember { mutableStateOf(false) }
 
-    // Multi-select batch mode state
+    val filtered = remember(recentDocuments, selectedFilter, searchQuery, sortField, sortAscending) {
+        val matching = recentDocuments.filter { doc ->
+            val matchesFilter = when (selectedFilter) {
+                FileFilter.ALL -> true
+                FileFilter.PINNED -> doc.isPinned
+                FileFilter.PDF -> doc.type == DocumentType.PDF
+                FileFilter.WORD -> doc.type == DocumentType.DOCX
+                FileFilter.EXCEL -> doc.type == DocumentType.XLSX || doc.type == DocumentType.CSV
+                FileFilter.PPT -> doc.type == DocumentType.PPTX
+            }
+            val matchesQuery = searchQuery.isBlank() ||
+                doc.displayName.contains(searchQuery.trim(), ignoreCase = true)
+            matchesFilter && matchesQuery
+        }
+        DocumentSorter.sort(matching, sortField, sortAscending)
+    }
+
+    // Multi-select batch mode state (scoped strictly to visible filtered documents)
     var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
 
-    val availableUriSet = remember(recentDocuments) { recentDocuments.mapTo(HashSet()) { it.uriString } }
-    val activeSelectedUris = remember(selectedUris, availableUriSet) {
-        selectedUris.filterTo(LinkedHashSet()) { it in availableUriSet }
+    val visibleUriSet = remember(filtered) { filtered.mapTo(HashSet()) { it.uriString } }
+    val activeSelectedUris = remember(selectedUris, visibleUriSet) {
+        selectedUris.filterTo(LinkedHashSet()) { it in visibleUriSet }
+    }
+    LaunchedEffect(activeSelectedUris) {
+        if (selectedUris != activeSelectedUris) {
+            selectedUris = activeSelectedUris
+        }
     }
     val inSelectionMode = activeSelectedUris.isNotEmpty()
-    val selectedDocs = remember(recentDocuments, activeSelectedUris) {
-        recentDocuments.filter { it.uriString in activeSelectedUris }
+    val selectedDocs = remember(filtered, activeSelectedUris) {
+        filtered.filter { it.uriString in activeSelectedUris }
     }
     val selectedPdfDocs = remember(selectedDocs) {
         selectedDocs.filter { it.type == DocumentType.PDF }
@@ -223,23 +245,6 @@ fun FilesScreen(
     }
     BackHandler(enabled = inSelectionMode) {
         selectedUris = emptySet()
-    }
-
-    val filtered = remember(recentDocuments, selectedFilter, searchQuery, sortField, sortAscending) {
-        val matching = recentDocuments.filter { doc ->
-            val matchesFilter = when (selectedFilter) {
-                FileFilter.ALL -> true
-                FileFilter.PINNED -> doc.isPinned
-                FileFilter.PDF -> doc.type == DocumentType.PDF
-                FileFilter.WORD -> doc.type == DocumentType.DOCX
-                FileFilter.EXCEL -> doc.type == DocumentType.XLSX || doc.type == DocumentType.CSV
-                FileFilter.PPT -> doc.type == DocumentType.PPTX
-            }
-            val matchesQuery = searchQuery.isBlank() ||
-                doc.displayName.contains(searchQuery.trim(), ignoreCase = true)
-            matchesFilter && matchesQuery
-        }
-        DocumentSorter.sort(matching, sortField, sortAscending)
     }
 
     pendingDeleteDoc?.let { target ->

@@ -58,8 +58,15 @@ object DesktopPdfEngine {
         withContext(Dispatchers.Default) {
             PDDocument.load(ByteArrayInputStream(pdfBytes)).use { doc ->
                 val renderer = PDFRenderer(doc)
+                val maxDimensionPx = 2200f
                 List(doc.numberOfPages) { idx ->
-                    renderer.renderImageWithDPI(idx, dpi, ImageType.RGB).toComposeImageBitmap()
+                    val page = doc.getPage(idx)
+                    val box = page.cropBox ?: page.mediaBox
+                    val maxPt = maxOf(box.width, box.height).coerceAtLeast(1f)
+                    val maxDpiForPage = (maxDimensionPx * 72f) / maxPt
+                    val effectiveDpi = min(dpi, maxDpiForPage).coerceIn(36f, 300f)
+                    val rendered = renderer.renderImageWithDPI(idx, effectiveDpi, ImageType.RGB)
+                    downscaleBufferedImage(rendered, maxDimensionPx.toInt()).toComposeImageBitmap()
                 }
             }
         }
@@ -435,18 +442,19 @@ object DesktopPdfEngine {
                             } else {
                                 PDType1Font.HELVETICA
                             }
-                            val prefix = if (block.isListItem) "•  " else ""
+                            val prefix = if (block.isListItem) "-  " else ""
                             val text = sanitizePdfText(prefix + block.text)
                             val maxChars = (contentW / (fontSize * 0.52f)).toInt().coerceAtLeast(16)
                             val lines = PdfAnnotationUtils.wrapLinesForWidth(text, maxChars)
                             val lineH = fontSize * 1.38f
                             for (line in lines) {
                                 if (y - lineH < margin) newPage()
+                                val safeLine = fitSingleLineText(line, font, fontSize, contentW)
                                 cs.beginText()
                                 cs.setFont(font, fontSize)
                                 cs.setNonStrokingColor(0.08f, 0.09f, 0.12f)
                                 cs.newLineAtOffset(margin, y - fontSize)
-                                runCatching { cs.showText(line) }
+                                runCatching { cs.showText(safeLine) }
                                 cs.endText()
                                 y -= lineH
                             }
@@ -456,8 +464,18 @@ object DesktopPdfEngine {
                         is DocxBlock.Table -> {
                             val cols = (block.rows.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
                             val colW = contentW / cols
+                            val cellFont = PDType1Font.HELVETICA
+                            val cellFontSize = 9.5f
+                            val innerCellW = (colW - 8f).coerceAtLeast(12f)
+                            val maxCellChars = (innerCellW / (cellFontSize * 0.54f)).toInt().coerceAtLeast(4)
+                            val cellLineH = 12f
                             for (row in block.rows) {
-                                val rowH = 22f
+                                val wrappedCells = List(cols) { c ->
+                                    val raw = sanitizePdfText(row.getOrNull(c).orEmpty())
+                                    if (raw.isEmpty()) listOf("") else PdfAnnotationUtils.wrapLinesForWidth(raw, maxCellChars)
+                                }
+                                val maxLines = (wrappedCells.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
+                                val rowH = (maxLines * cellLineH + 10f).coerceAtLeast(22f)
                                 if (y - rowH < margin) newPage()
                                 for (c in 0 until cols) {
                                     val left = margin + c * colW
@@ -465,13 +483,18 @@ object DesktopPdfEngine {
                                     cs.setLineWidth(0.5f)
                                     cs.addRect(left, y - rowH, colW, rowH)
                                     cs.stroke()
-                                    val cellText = sanitizePdfText(row.getOrNull(c).orEmpty()).take(28)
-                                    cs.beginText()
-                                    cs.setFont(PDType1Font.HELVETICA, 9.5f)
-                                    cs.setNonStrokingColor(0.1f, 0.1f, 0.1f)
-                                    cs.newLineAtOffset(left + 4f, y - 14f)
-                                    runCatching { cs.showText(cellText) }
-                                    cs.endText()
+                                    val cellLines = wrappedCells[c]
+                                    cellLines.forEachIndexed { lineIdx, cellLine ->
+                                        val safeLine = fitSingleLineText(cellLine, cellFont, cellFontSize, innerCellW)
+                                        if (safeLine.isNotEmpty()) {
+                                            cs.beginText()
+                                            cs.setFont(cellFont, cellFontSize)
+                                            cs.setNonStrokingColor(0.1f, 0.1f, 0.1f)
+                                            cs.newLineAtOffset(left + 4f, y - 14f - lineIdx * cellLineH)
+                                            runCatching { cs.showText(safeLine) }
+                                            cs.endText()
+                                        }
+                                    }
                                 }
                                 y -= rowH
                             }
@@ -507,60 +530,81 @@ object DesktopPdfEngine {
             val landscape = PDRectangle(PDRectangle.A4.height, PDRectangle.A4.width)
             val margin = 36f
             val availW = landscape.width - margin * 2
+            val maxColsPerPage = 10
+            val cellFont = PDType1Font.HELVETICA
+            val cellFontSize = 9f
             for (sheet in workbook.sheets) {
-                var page = PDPage(landscape)
-                doc.addPage(page)
-                var cs = PDPageContentStream(doc, page)
-                var y = landscape.height - margin
-
-                fun newPage() {
-                    cs.close()
-                    page = PDPage(landscape)
-                    doc.addPage(page)
-                    cs = PDPageContentStream(doc, page)
-                    y = landscape.height - margin
-                }
-
-                try {
-                    cs.beginText()
-                    cs.setFont(PDType1Font.HELVETICA_BOLD, 13f)
-                    cs.setNonStrokingColor(0f, 0f, 0f)
-                    cs.newLineAtOffset(margin, y - 14f)
-                    runCatching { cs.showText(sanitizePdfText(sheet.name)) }
-                    cs.endText()
-                    y -= 26f
-
-                    val cols = sheet.colCount.coerceIn(1, 12)
-                    val colW = availW / cols
+                val totalCols = sheet.colCount.coerceAtLeast(1)
+                var colStart = 0
+                while (colStart < totalCols) {
+                    val colEnd = min(colStart + maxColsPerPage, totalCols)
+                    val colsInSlice = (colEnd - colStart).coerceAtLeast(1)
+                    val colW = availW / colsInSlice
+                    val innerCellW = (colW - 8f).coerceAtLeast(10f)
                     val rowH = 20f
-                    sheet.rows.forEachIndexed { rIdx, row ->
-                        if (y - rowH < margin) newPage()
-                        for (cIdx in 0 until cols) {
-                            val left = margin + cIdx * colW
-                            if (rIdx == 0) {
-                                cs.setNonStrokingColor(0.94f, 0.96f, 0.98f)
-                                cs.addRect(left, y - rowH, colW, rowH)
-                                cs.fill()
-                            }
-                            cs.setStrokingColor(0.8f, 0.82f, 0.85f)
-                            cs.setLineWidth(0.5f)
-                            cs.addRect(left, y - rowH, colW, rowH)
-                            cs.stroke()
-                            val cell = row.getOrNull(cIdx)
-                            if (cell != null) {
-                                val text = sanitizePdfText(FormulaEvaluator.displayValue(cell, sheet)).take(22)
-                                cs.beginText()
-                                cs.setFont(PDType1Font.HELVETICA, 9f)
-                                cs.setNonStrokingColor(0f, 0f, 0f)
-                                cs.newLineAtOffset(left + 4f, y - 13f)
-                                runCatching { cs.showText(text) }
-                                cs.endText()
-                            }
-                        }
-                        y -= rowH
+
+                    var page = PDPage(landscape)
+                    doc.addPage(page)
+                    var cs = PDPageContentStream(doc, page)
+                    var y = landscape.height - margin
+
+                    fun newPage() {
+                        cs.close()
+                        page = PDPage(landscape)
+                        doc.addPage(page)
+                        cs = PDPageContentStream(doc, page)
+                        y = landscape.height - margin
                     }
-                } finally {
-                    cs.close()
+
+                    try {
+                        val headerSuffix = if (totalCols > maxColsPerPage) " (Cols ${colStart + 1}-$colEnd)" else ""
+                        val headerTitle = fitSingleLineText(sheet.name + headerSuffix, PDType1Font.HELVETICA_BOLD, 13f, availW)
+                        cs.beginText()
+                        cs.setFont(PDType1Font.HELVETICA_BOLD, 13f)
+                        cs.setNonStrokingColor(0f, 0f, 0f)
+                        cs.newLineAtOffset(margin, y - 14f)
+                        runCatching { cs.showText(headerTitle) }
+                        cs.endText()
+                        y -= 26f
+
+                        sheet.rows.forEachIndexed { rIdx, row ->
+                            if (y - rowH < margin) newPage()
+                            for (offset in 0 until colsInSlice) {
+                                val cIdx = colStart + offset
+                                val left = margin + offset * colW
+                                if (rIdx == 0) {
+                                    cs.setNonStrokingColor(0.94f, 0.96f, 0.98f)
+                                    cs.addRect(left, y - rowH, colW, rowH)
+                                    cs.fill()
+                                }
+                                cs.setStrokingColor(0.8f, 0.82f, 0.85f)
+                                cs.setLineWidth(0.5f)
+                                cs.addRect(left, y - rowH, colW, rowH)
+                                cs.stroke()
+                                val cell = row.getOrNull(cIdx)
+                                if (cell != null) {
+                                    val text = fitSingleLineText(
+                                        FormulaEvaluator.displayValue(cell, sheet),
+                                        cellFont,
+                                        cellFontSize,
+                                        innerCellW,
+                                    )
+                                    if (text.isNotEmpty()) {
+                                        cs.beginText()
+                                        cs.setFont(cellFont, cellFontSize)
+                                        cs.setNonStrokingColor(0f, 0f, 0f)
+                                        cs.newLineAtOffset(left + 4f, y - 13f)
+                                        runCatching { cs.showText(text) }
+                                        cs.endText()
+                                    }
+                                }
+                            }
+                            y -= rowH
+                        }
+                    } finally {
+                        cs.close()
+                    }
+                    colStart = colEnd
                 }
             }
             if (doc.numberOfPages == 0) doc.addPage(PDPage(landscape))
@@ -575,57 +619,115 @@ object DesktopPdfEngine {
             val slideRect = PDRectangle(960f, 540f)
             val margin = 44f
             val contentW = slideRect.width - margin * 2
+            val titleFont = PDType1Font.HELVETICA_BOLD
+            val bodyFont = PDType1Font.HELVETICA
             presentation.slides.forEachIndexed { idx, slide ->
-                val page = PDPage(slideRect)
+                var page = PDPage(slideRect)
                 doc.addPage(page)
-                PDPageContentStream(doc, page).use { cs ->
-                    var y = slideRect.height - margin
+                var cs = PDPageContentStream(doc, page)
+                var y = slideRect.height - margin
+
+                fun finishSlidePage() {
+                    cs.beginText()
+                    cs.setFont(bodyFont, 10f)
+                    cs.setNonStrokingColor(0.45f, 0.45f, 0.45f)
+                    cs.newLineAtOffset(slideRect.width - margin - 40f, 20f)
+                    runCatching { cs.showText("${idx + 1} / ${presentation.slides.size}") }
+                    cs.endText()
+                    cs.close()
+                }
+
+                fun newContinuationPage() {
+                    finishSlidePage()
+                    page = PDPage(slideRect)
+                    doc.addPage(page)
+                    cs = PDPageContentStream(doc, page)
+                    y = slideRect.height - margin
+                }
+
+                try {
                     if (slide.title.isNotBlank()) {
-                        cs.beginText()
-                        cs.setFont(PDType1Font.HELVETICA_BOLD, 24f)
-                        cs.setNonStrokingColor(0.06f, 0.09f, 0.16f)
-                        cs.newLineAtOffset(margin, y - 24f)
-                        runCatching { cs.showText(sanitizePdfText(slide.title).take(70)) }
-                        cs.endText()
-                        y -= 44f
-                    }
-                    val textW = if (slide.images.isNotEmpty()) contentW * 0.56f else contentW
-                    val maxChars = (textW / 9.5f).toInt().coerceAtLeast(18)
-                    for (bullet in slide.bodyParagraphs) {
-                        val lines = PdfAnnotationUtils.wrapLinesForWidth(sanitizePdfText("•  $bullet"), maxChars)
-                        for (line in lines) {
-                            if (y - 22f < margin) break
+                        val titleMaxChars = (contentW / (24f * 0.56f)).toInt().coerceAtLeast(16)
+                        val titleLines = PdfAnnotationUtils.wrapLinesForWidth(sanitizePdfText(slide.title), titleMaxChars)
+                        for (tLine in titleLines) {
+                            if (y - 30f < margin) newContinuationPage()
+                            val safeTitle = fitSingleLineText(tLine, titleFont, 24f, contentW)
                             cs.beginText()
-                            cs.setFont(PDType1Font.HELVETICA, 14f)
-                            cs.setNonStrokingColor(0.20f, 0.25f, 0.33f)
-                            cs.newLineAtOffset(margin, y - 14f)
-                            runCatching { cs.showText(line) }
+                            cs.setFont(titleFont, 24f)
+                            cs.setNonStrokingColor(0.06f, 0.09f, 0.16f)
+                            cs.newLineAtOffset(margin, y - 24f)
+                            runCatching { cs.showText(safeTitle) }
                             cs.endText()
-                            y -= 20f
+                            y -= 30f
                         }
-                        y -= 6f
+                        y -= 14f
                     }
-                    slide.images.firstOrNull()?.let { imgBytes ->
+                    val firstPageImages = slide.images.take(2)
+                    val remainingImages = slide.images.drop(2)
+                    val textW = if (firstPageImages.isNotEmpty()) contentW * 0.56f else contentW
+                    val maxChars = (textW / 9.5f).toInt().coerceAtLeast(18)
+
+                    firstPageImages.forEachIndexed { imgIdx, imgBytes ->
                         val img = runCatching { ImageIO.read(ByteArrayInputStream(imgBytes)) }.getOrNull()
                         if (img != null) {
                             val imgW = img.width.coerceAtLeast(1).toFloat()
                             val imgH = img.height.coerceAtLeast(1).toFloat()
                             val boxLeft = margin + contentW * 0.60f
                             val boxW = contentW * 0.40f
-                            val boxH = slideRect.height - margin * 2 - 40f
-                            val scale = min(boxW / imgW, boxH / imgH)
+                            val totalBoxH = slideRect.height - margin * 2 - 40f
+                            val slotGap = 10f
+                            val slotH = if (firstPageImages.size == 1) totalBoxH else (totalBoxH - slotGap) / 2f
+                            val scale = min(boxW / imgW, slotH / imgH)
                             val drawW = imgW * scale
                             val drawH = imgH * scale
+                            val slotTop = slideRect.height - margin - 36f - imgIdx * (slotH + slotGap)
                             val pdImg = LosslessFactory.createFromImage(doc, img)
-                            cs.drawImage(pdImg, boxLeft, slideRect.height - margin - 36f - drawH, drawW, drawH)
+                            cs.drawImage(pdImg, boxLeft, slotTop - drawH, drawW, drawH)
                         }
                     }
-                    cs.beginText()
-                    cs.setFont(PDType1Font.HELVETICA, 10f)
-                    cs.setNonStrokingColor(0.45f, 0.45f, 0.45f)
-                    cs.newLineAtOffset(slideRect.width - margin - 40f, 20f)
-                    cs.showText("${idx + 1} / ${presentation.slides.size}")
-                    cs.endText()
+
+                    for (bullet in slide.bodyParagraphs) {
+                        val lines = PdfAnnotationUtils.wrapLinesForWidth(sanitizePdfText("-  $bullet"), maxChars)
+                        for (line in lines) {
+                            if (y - 22f < margin) {
+                                newContinuationPage()
+                            }
+                            val safeLine = fitSingleLineText(line, bodyFont, 14f, textW)
+                            cs.beginText()
+                            cs.setFont(bodyFont, 14f)
+                            cs.setNonStrokingColor(0.20f, 0.25f, 0.33f)
+                            cs.newLineAtOffset(margin, y - 14f)
+                            runCatching { cs.showText(safeLine) }
+                            cs.endText()
+                            y -= 20f
+                        }
+                        y -= 6f
+                    }
+
+                    if (remainingImages.isNotEmpty()) {
+                        remainingImages.chunked(2).forEach { pair ->
+                            newContinuationPage()
+                            val colGap = 16f
+                            val slotW = (contentW - colGap) / 2f
+                            val slotH = slideRect.height - margin * 2 - 20f
+                            pair.forEachIndexed { colIdx, imgBytes ->
+                                val img = runCatching { ImageIO.read(ByteArrayInputStream(imgBytes)) }.getOrNull() ?: return@forEachIndexed
+                                val imgW = img.width.coerceAtLeast(1).toFloat()
+                                val imgH = img.height.coerceAtLeast(1).toFloat()
+                                val scale = min(slotW / imgW, slotH / imgH)
+                                val drawW = imgW * scale
+                                val drawH = imgH * scale
+                                val x = margin + colIdx * (slotW + colGap)
+                                val pdImg = LosslessFactory.createFromImage(doc, img)
+                                cs.drawImage(pdImg, x, slideRect.height - margin - drawH, drawW, drawH)
+                            }
+                        }
+                    }
+
+                    finishSlidePage()
+                } catch (t: Throwable) {
+                    runCatching { cs.close() }
+                    throw t
                 }
             }
             if (doc.numberOfPages == 0) doc.addPage(PDPage(slideRect))
@@ -650,7 +752,35 @@ object DesktopPdfEngine {
     }
 
     private fun sanitizePdfText(text: String): String =
-        text.map { ch -> if (ch == '\n' || ch.code in 32..126) ch else ' ' }.joinToString("")
+        text.replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .map { ch ->
+                when {
+                    ch == '\n' -> '\n'
+                    ch == '•' -> '-'
+                    ch.code in 32..126 -> ch
+                    else -> ' '
+                }
+            }
+            .joinToString("")
+
+    private fun sanitizeSingleLineText(text: String): String =
+        sanitizePdfText(text).replace('\n', ' ')
+
+    private fun fitSingleLineText(text: String, font: PDType1Font, fontSize: Float, maxWidth: Float): String {
+        val clean = sanitizeSingleLineText(text)
+        if (clean.isEmpty()) return ""
+        val measured = runCatching { font.getStringWidth(clean) / 1000f * fontSize }.getOrDefault(clean.length * fontSize * 0.55f)
+        if (measured <= maxWidth) return clean
+        var end = clean.length
+        while (end > 0) {
+            val sub = clean.substring(0, end)
+            val w = runCatching { font.getStringWidth(sub) / 1000f * fontSize }.getOrDefault(sub.length * fontSize * 0.55f)
+            if (w <= maxWidth) return sub
+            end--
+        }
+        return ""
+    }
 
     private fun resolveFont(note: PdfAnnotation.TextNote): PDType1Font = when (note.fontFamily) {
         PdfFontFamily.SANS -> when {
@@ -714,7 +844,8 @@ object DesktopPdfEngine {
         val boxH = lines.size * lineHeight + padding * 2
 
         val leftX = (note.xNorm * pageW).coerceIn(4f, (pageW - boxW - 4f).coerceAtLeast(4f))
-        val topY = ((1f - note.yNorm) * pageH).coerceIn(boxH + 4f, pageH - 4f)
+        val minTopY = (boxH + 4f).coerceAtMost(pageH - 4f)
+        val topY = ((1f - note.yNorm) * pageH).coerceIn(minTopY, pageH - 4f)
         val bottomY = (topY - boxH).coerceAtLeast(4f)
 
         cs.saveGraphicsState()
@@ -828,10 +959,17 @@ object DesktopPdfEngine {
         val pdImage = runCatching { LosslessFactory.createFromImage(doc, img) }.getOrElse {
             JPEGFactory.createFromImage(doc, img, 0.90f)
         }
-        val leftX = (stamp.xNorm * pageW).coerceIn(0f, pageW)
-        val drawW = (stamp.widthNorm * pageW).coerceAtLeast(8f)
-        val drawH = (stamp.heightNorm * pageH).coerceAtLeast(8f)
-        val bottomY = ((1f - stamp.yNorm - stamp.heightNorm) * pageH).coerceIn(0f, (pageH - drawH).coerceAtLeast(0f))
+        val boxW = (stamp.widthNorm * pageW).coerceAtLeast(8f)
+        val boxH = (stamp.heightNorm * pageH).coerceAtLeast(8f)
+        val imgW = img.width.coerceAtLeast(1).toFloat()
+        val imgH = img.height.coerceAtLeast(1).toFloat()
+        val scale = min(boxW / imgW, boxH / imgH)
+        val drawW = (imgW * scale).coerceAtLeast(8f)
+        val drawH = (imgH * scale).coerceAtLeast(8f)
+        val boxLeftX = (stamp.xNorm * pageW).coerceIn(0f, (pageW - boxW).coerceAtLeast(0f))
+        val boxBottomY = ((1f - stamp.yNorm - stamp.heightNorm) * pageH).coerceIn(0f, (pageH - boxH).coerceAtLeast(0f))
+        val leftX = (boxLeftX + (boxW - drawW) / 2f).coerceIn(0f, (pageW - drawW).coerceAtLeast(0f))
+        val bottomY = (boxBottomY + (boxH - drawH) / 2f).coerceIn(0f, (pageH - drawH).coerceAtLeast(0f))
         cs.saveGraphicsState()
         cs.drawImage(pdImage, leftX, bottomY, drawW, drawH)
         cs.restoreGraphicsState()

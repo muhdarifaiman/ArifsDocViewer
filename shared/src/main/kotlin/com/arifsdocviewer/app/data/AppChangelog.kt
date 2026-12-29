@@ -19,10 +19,29 @@ data class ReleaseChangelog(
  */
 object AppChangelog {
 
-    const val CURRENT_VERSION_CODE = 40
-    const val CURRENT_VERSION_NAME = "4.0"
+    const val CURRENT_VERSION_CODE = 41
+    const val CURRENT_VERSION_NAME = "4.0.1"
 
     val allReleases: List<ReleaseChangelog> = listOf(
+        ReleaseChangelog(
+            versionCode = 41,
+            versionName = "4.0.1",
+            headline = "Bug fixes & Desktop OTA in v4.0.1",
+            items = listOf(
+                ChangelogItem(
+                    title = "Desktop In-App Updates & File Dialog Fix",
+                    detail = "Fixed macOS and Windows file/folder picker dialogs crashing on the UI thread, added Organize Pages controls, and added automatic in-app installer downloads (.dmg, .msi, .exe) with live progress.",
+                ),
+                ChangelogItem(
+                    title = "PDF Viewer, Annotations & Tools Reliability",
+                    detail = "Fixed rotated PDF page alignment for annotations and OCR, tall text-note rendering, large PDF thumbnail memory usage, and shared-image/encrypted-PDF handling.",
+                ),
+                ChangelogItem(
+                    title = "Spreadsheet Formulas, Office Viewers & Security",
+                    detail = "Fixed scientific notation and nested expressions in spreadsheet formulas, hardened XML parsing against XXE, and improved DOCX/PPTX/XLSX saving and state resets.",
+                ),
+            ),
+        ),
         ReleaseChangelog(
             versionCode = 40,
             versionName = "4.0",

@@ -11,6 +11,9 @@ data class RemoteVersionInfo(
     val versionName: String,
     val releaseNotes: String,
     val apkUrl: String,
+    val windowsMsiUrl: String? = null,
+    val windowsExeUrl: String? = null,
+    val macDmgUrl: String? = null,
 )
 
 data class DownloadProgress(
@@ -46,11 +49,17 @@ object AppUpdaterCore {
         val apkUrl = fields["apkUrl"]?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
             ?: throw IOException("Missing or invalid 'apkUrl' in version.json")
         val releaseNotes = fields["releaseNotes"].orEmpty()
+        val windowsMsiUrl = fields["windowsMsiUrl"]?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        val windowsExeUrl = fields["windowsExeUrl"]?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        val macDmgUrl = fields["macDmgUrl"]?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
         return RemoteVersionInfo(
             versionCode = versionCode,
             versionName = versionName,
             releaseNotes = releaseNotes,
             apkUrl = apkUrl,
+            windowsMsiUrl = windowsMsiUrl,
+            windowsExeUrl = windowsExeUrl,
+            macDmgUrl = macDmgUrl,
         )
     }
 
@@ -84,9 +93,13 @@ object AppUpdaterCore {
     }
 
     fun openConnectionFollowingRedirects(urlString: String): HttpURLConnection {
-        var currentUrl = urlString
+        var currentUri = java.net.URI(urlString)
+        val initialScheme = currentUri.scheme?.lowercase()
+        if (initialScheme != "http" && initialScheme != "https") {
+            throw IOException("Unsupported URL scheme: $initialScheme")
+        }
         for (hop in 0..MAX_REDIRECTS) {
-            val conn = (java.net.URI(currentUrl).toURL().openConnection() as HttpURLConnection).apply {
+            val conn = (currentUri.toURL().openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
@@ -101,7 +114,16 @@ object AppUpdaterCore {
                 if (location.isNullOrBlank()) {
                     throw IOException("Redirect without Location header.")
                 }
-                currentUrl = java.net.URI(currentUrl).resolve(location).toString()
+                val prevScheme = currentUri.scheme?.lowercase()
+                val nextUri = currentUri.resolve(location)
+                val nextScheme = nextUri.scheme?.lowercase()
+                if (nextScheme != "http" && nextScheme != "https") {
+                    throw IOException("Unsupported redirect URL scheme: $nextScheme")
+                }
+                if (prevScheme == "https" && nextScheme == "http") {
+                    throw IOException("Refusing HTTPS-to-HTTP redirect downgrade.")
+                }
+                currentUri = nextUri
                 continue
             }
             return conn
@@ -162,6 +184,31 @@ object AppUpdaterCore {
             return s.substring(start, i)
         }
 
+        fun skipNestedValue() {
+            var depth = 0
+            var inStr = false
+            while (i < n) {
+                val ch = s[i++]
+                if (inStr) {
+                    if (ch == '\\') {
+                        if (i < n) i++
+                    } else if (ch == '"') {
+                        inStr = false
+                    }
+                } else {
+                    when (ch) {
+                        '"' -> inStr = true
+                        '{', '[' -> depth++
+                        '}', ']' -> {
+                            depth--
+                            if (depth <= 0) return
+                        }
+                    }
+                }
+            }
+            throw IOException("Unterminated nested JSON value")
+        }
+
         skipWs()
         while (i < n) {
             val key = readString()
@@ -170,9 +217,16 @@ object AppUpdaterCore {
             i++
             skipWs()
             if (i >= n) throw IOException("Unexpected end after ':'")
-            val value = if (s[i] == '"') readString() else readPrimitive()
-            if (value != "null") {
-                result[key] = value
+            when (s[i]) {
+                '"' -> {
+                    val value = readString()
+                    if (value != "null") result[key] = value
+                }
+                '{', '[' -> skipNestedValue()
+                else -> {
+                    val value = readPrimitive()
+                    if (value != "null") result[key] = value
+                }
             }
             skipWs()
             if (i < n && s[i] == ',') {

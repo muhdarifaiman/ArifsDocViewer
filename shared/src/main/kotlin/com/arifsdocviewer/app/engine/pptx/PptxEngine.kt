@@ -35,11 +35,8 @@ object PptxEngine {
 
         val slides = ArrayList<SlideData>()
         for (sldId in sldIds) {
-            val id = ZipXmlUtils.attrByLocalName(sldId, "id") ?: continue
-            val rId = ZipXmlUtils.attrByLocalName(sldId, "id")?.let {
-                // r:id attribute vs numeric id attribute
-                findRelIdAttribute(sldId)
-            } ?: continue
+            val id = sldId.getAttribute("id").takeIf { it.isNotBlank() } ?: continue
+            val rId = findRelIdAttribute(sldId) ?: continue
             val target = presRels[rId] ?: continue
             val slidePath = resolvePptPath("ppt/", target)
             val slideBytes = entries[slidePath] ?: continue

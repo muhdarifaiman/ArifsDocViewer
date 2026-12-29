@@ -18,13 +18,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Save
@@ -57,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,11 +110,22 @@ fun SpreadsheetViewerScreen(
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var searchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var matchCursor by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(uri) {
         isLoading = true
         errorMessage = null
         isPermissionError = false
+        originalBytes = null
+        workbook = null
+        activeSheetIndex = 0
+        selectedCell = null
+        formulaBarText = ""
+        hasUnsavedChanges = false
+        showUnsavedDialog = false
+        searchVisible = false
+        searchQuery = ""
+        matchCursor = 0
         try {
             val bytes = SafFileHelper.readBytes(context, uri)
             val parsed = withContext(Dispatchers.Default) {
@@ -190,7 +206,39 @@ fun SpreadsheetViewerScreen(
         }
     }
 
+    fun hasPendingFormulaEdit(): Boolean {
+        val wb = workbook ?: return false
+        val (r, c) = selectedCell ?: return false
+        val existing = wb.sheets.getOrNull(activeSheetIndex)?.rows?.getOrNull(r)?.getOrNull(c) ?: CellData()
+        return formulaBarText != existing.editableInput
+    }
+
+    fun commitCellEdit() {
+        val wb = workbook ?: return
+        val (r, c) = selectedCell ?: return
+        val sheet = wb.sheets.getOrNull(activeSheetIndex) ?: return
+        val existing = sheet.rows.getOrNull(r)?.getOrNull(c) ?: CellData()
+        if (formulaBarText == existing.editableInput) return
+        val newCell = SpreadsheetEngine.parseCellInput(formulaBarText)
+        val updatedRows = sheet.rows.mapIndexed { rIdx, row ->
+            if (rIdx != r) {
+                row
+            } else {
+                val targetSize = maxOf(row.size, c + 1)
+                List(targetSize) { cIdx ->
+                    if (cIdx == c) newCell else row.getOrNull(cIdx) ?: CellData()
+                }
+            }
+        }
+        val updatedSheets = wb.sheets.mapIndexed { idx, s ->
+            if (idx == activeSheetIndex) s.copy(rows = updatedRows) else s
+        }
+        workbook = wb.copy(sheets = updatedSheets)
+        hasUnsavedChanges = true
+    }
+
     fun saveInPlace(exitAfter: Boolean = false) {
+        commitCellEdit()
         scope.launch {
             feedback.showLoading("Saving changes…")
             val out = try {
@@ -218,30 +266,10 @@ fun SpreadsheetViewerScreen(
         }
     }
 
-    fun commitCellEdit() {
-        val wb = workbook ?: return
-        val (r, c) = selectedCell ?: return
-        val sheet = wb.sheets.getOrNull(activeSheetIndex) ?: return
-        val newCell = SpreadsheetEngine.parseCellInput(formulaBarText)
-        val updatedRows = sheet.rows.mapIndexed { rIdx, row ->
-            if (rIdx != r) {
-                row
-            } else {
-                val targetSize = maxOf(row.size, c + 1)
-                List(targetSize) { cIdx ->
-                    if (cIdx == c) newCell else row.getOrNull(cIdx) ?: CellData()
-                }
-            }
-        }
-        val updatedSheets = wb.sheets.mapIndexed { idx, s ->
-            if (idx == activeSheetIndex) s.copy(rows = updatedRows) else s
-        }
-        workbook = wb.copy(sheets = updatedSheets)
-        hasUnsavedChanges = true
-    }
-
     BackHandler {
-        if (hasUnsavedChanges) showUnsavedDialog = true else onNavigateBack()
+        val dirty = hasUnsavedChanges || hasPendingFormulaEdit()
+        commitCellEdit()
+        if (dirty) showUnsavedDialog = true else onNavigateBack()
     }
 
     if (showUnsavedDialog) {
@@ -271,7 +299,9 @@ fun SpreadsheetViewerScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = {
-                        if (hasUnsavedChanges) showUnsavedDialog = true else onNavigateBack()
+                        val dirty = hasUnsavedChanges || hasPendingFormulaEdit()
+                        commitCellEdit()
+                        if (dirty) showUnsavedDialog = true else onNavigateBack()
                     }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                     }
@@ -280,14 +310,17 @@ fun SpreadsheetViewerScreen(
                     var showOverflowMenu by remember { mutableStateOf(false) }
                     IconButton(onClick = {
                         searchVisible = !searchVisible
-                        if (!searchVisible) searchQuery = ""
+                        if (!searchVisible) {
+                            searchQuery = ""
+                            matchCursor = 0
+                        }
                     }) {
                         Icon(
                             imageVector = if (searchVisible) Icons.Outlined.Close else Icons.Outlined.Search,
                             contentDescription = "Search cells",
                         )
                     }
-                    if (hasUnsavedChanges) {
+                    if (hasUnsavedChanges || hasPendingFormulaEdit()) {
                         IconButton(onClick = { saveInPlace() }) {
                             Icon(
                                 imageVector = Icons.Outlined.Save,
@@ -317,6 +350,7 @@ fun SpreadsheetViewerScreen(
                                 leadingIcon = { Icon(Icons.Outlined.SaveAs, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
+                                    commitCellEdit()
                                     saveAsLauncher.launch("edited_$fileName")
                                 },
                             )
@@ -325,6 +359,7 @@ fun SpreadsheetViewerScreen(
                                 leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
+                                    commitCellEdit()
                                     val base = fileName.substringBeforeLast('.')
                                     exportPdfLauncher.launch("$base.pdf")
                                 },
@@ -334,10 +369,12 @@ fun SpreadsheetViewerScreen(
                                 leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
+                                    val dirty = hasUnsavedChanges || hasPendingFormulaEdit()
+                                    commitCellEdit()
                                     scope.launch {
                                         val bytes = try {
                                             withContext(Dispatchers.Default) {
-                                                if (hasUnsavedChanges) serializeWorkbook() else originalBytes
+                                                if (dirty) serializeWorkbook() else originalBytes
                                             }
                                         } catch (e: Exception) {
                                             feedback.showError(e.message ?: "Failed to prepare spreadsheet for sharing")
@@ -373,20 +410,85 @@ fun SpreadsheetViewerScreen(
                 )
                 else -> {
                     val wb = workbook ?: return@Box
-                    val activeSheet = wb.sheets.getOrNull(activeSheetIndex)
+                    val safeSheetIdx = activeSheetIndex.coerceIn(0, wb.sheets.lastIndex.coerceAtLeast(0))
+                    val activeSheet = wb.sheets.getOrNull(safeSheetIdx)
+                    val hScroll = rememberScrollState()
+                    val vListState = rememberLazyListState()
+                    val density = LocalDensity.current
+
+                    val matchingCells = remember(activeSheet, searchQuery) {
+                        if (activeSheet == null || searchQuery.isBlank()) emptyList()
+                        else buildList {
+                            val cols = activeSheet.colCount.coerceAtLeast(1)
+                            activeSheet.rows.forEachIndexed { rIdx, row ->
+                                for (cIdx in 0 until cols) {
+                                    val cell = row.getOrNull(cIdx) ?: CellData()
+                                    val display = FormulaEvaluator.displayValue(cell, activeSheet)
+                                    if (display.contains(searchQuery, ignoreCase = true)) {
+                                        add(rIdx to cIdx)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(searchQuery, matchingCells) {
+                        if (searchQuery.isNotBlank() && matchingCells.isNotEmpty()) {
+                            val targetIdx = matchCursor.coerceIn(0, matchingCells.lastIndex)
+                            matchCursor = targetIdx
+                            val (r, c) = matchingCells[targetIdx]
+                            vListState.animateScrollToItem(r)
+                            val targetX = with(density) { (c * 116).dp.roundToPx() }
+                            hScroll.animateScrollTo(targetX)
+                        } else {
+                            matchCursor = 0
+                        }
+                    }
 
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (searchVisible) {
                             Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    placeholder = { Text("Search cells in sheet…") },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = searchQuery,
+                                        onValueChange = {
+                                            searchQuery = it
+                                            matchCursor = 0
+                                        },
+                                        placeholder = { Text("Search cells in sheet…") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (matchingCells.isNotEmpty()) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("${matchCursor + 1}/${matchingCells.size}", style = MaterialTheme.typography.labelMedium)
+                                        IconButton(onClick = {
+                                            matchCursor = (matchCursor - 1).mod(matchingCells.size)
+                                            val (r, c) = matchingCells[matchCursor]
+                                            scope.launch {
+                                                vListState.animateScrollToItem(r)
+                                                val targetX = with(density) { (c * 116).dp.roundToPx() }
+                                                hScroll.animateScrollTo(targetX)
+                                            }
+                                        }) {
+                                            Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous match")
+                                        }
+                                        IconButton(onClick = {
+                                            matchCursor = (matchCursor + 1) % matchingCells.size
+                                            val (r, c) = matchingCells[matchCursor]
+                                            scope.launch {
+                                                vListState.animateScrollToItem(r)
+                                                val targetX = with(density) { (c * 116).dp.roundToPx() }
+                                                hScroll.animateScrollTo(targetX)
+                                            }
+                                        }) {
+                                            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next match")
+                                        }
+                                    }
+                                }
                             }
                             HorizontalDivider()
                         }
@@ -430,9 +532,10 @@ fun SpreadsheetViewerScreen(
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
                             ) {
                                 TextButton(onClick = {
+                                    commitCellEdit()
                                     val cols = activeSheet.colCount.coerceAtLeast(1)
                                     val updatedSheets = wb.sheets.mapIndexed { idx, s ->
-                                        if (idx == activeSheetIndex) {
+                                        if (idx == safeSheetIdx) {
                                             s.copy(rows = s.rows + listOf(List(cols) { CellData() }))
                                         } else s
                                     }
@@ -444,8 +547,9 @@ fun SpreadsheetViewerScreen(
                                     Text("Row")
                                 }
                                 TextButton(onClick = {
+                                    commitCellEdit()
                                     val updatedSheets = wb.sheets.mapIndexed { idx, s ->
-                                        if (idx == activeSheetIndex) {
+                                        if (idx == safeSheetIdx) {
                                             val newRows = if (s.rows.isEmpty()) {
                                                 listOf(listOf(CellData()))
                                             } else {
@@ -464,22 +568,20 @@ fun SpreadsheetViewerScreen(
                             }
                         }
 
-                        // 2D Scrollable Spreadsheet Grid
+                        // 2D Scrollable Spreadsheet Grid (virtualized rows via LazyColumn)
                         if (activeSheet != null) {
-                            val hScroll = rememberScrollState()
-                            val vScroll = rememberScrollState()
                             val borderColor = MaterialTheme.colorScheme.outlineVariant
                             val headerBg = MaterialTheme.colorScheme.surfaceContainerHigh
                             val selectedBorder = MaterialTheme.colorScheme.primary
                             val colCount = activeSheet.colCount.coerceAtLeast(1)
+                            val activeMatchCell = matchingCells.getOrNull(matchCursor)
 
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .horizontalScroll(hScroll)
-                                    .verticalScroll(vScroll),
+                                    .horizontalScroll(hScroll),
                             ) {
-                                // Column header row (A, B, C...)
+                                // Sticky column header row (A, B, C...)
                                 Row {
                                     Box(
                                         modifier = Modifier
@@ -506,58 +608,66 @@ fun SpreadsheetViewerScreen(
                                     }
                                 }
 
-                                // Data rows
-                                activeSheet.rows.forEachIndexed { rIdx, row ->
-                                    Row {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .width(44.dp)
-                                                .height(38.dp)
-                                                .background(headerBg)
-                                                .border(0.5.dp, borderColor),
-                                        ) {
-                                            Text(
-                                                text = (rIdx + 1).toString(),
-                                                style = MaterialTheme.typography.labelMedium,
-                                            )
-                                        }
-                                        for (cIdx in 0 until colCount) {
-                                            val cell = row.getOrNull(cIdx) ?: CellData()
-                                            val display = remember(cell, activeSheet) {
-                                                FormulaEvaluator.displayValue(cell, activeSheet)
-                                            }
-                                            val isSelected = selectedCell == (rIdx to cIdx)
-                                            val isSearchMatch = searchQuery.isNotBlank() &&
-                                                display.contains(searchQuery, ignoreCase = true)
+                                // Virtualized data rows
+                                LazyColumn(
+                                    state = vListState,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    itemsIndexed(activeSheet.rows) { rIdx, row ->
+                                        Row {
                                             Box(
-                                                contentAlignment = Alignment.CenterStart,
+                                                contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .width(116.dp)
+                                                    .width(44.dp)
                                                     .height(38.dp)
-                                                    .background(
-                                                        when {
-                                                            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                                            isSearchMatch -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
-                                                            else -> MaterialTheme.colorScheme.surface
-                                                        },
-                                                    )
-                                                    .border(
-                                                        width = if (isSelected) 1.5.dp else 0.5.dp,
-                                                        color = if (isSelected) selectedBorder else borderColor,
-                                                    )
-                                                    .clickable {
-                                                        selectedCell = rIdx to cIdx
-                                                        formulaBarText = cell.editableInput
-                                                    }
-                                                    .padding(horizontal = 8.dp),
+                                                    .background(headerBg)
+                                                    .border(0.5.dp, borderColor),
                                             ) {
                                                 Text(
-                                                    text = display,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
+                                                    text = (rIdx + 1).toString(),
+                                                    style = MaterialTheme.typography.labelMedium,
                                                 )
+                                            }
+                                            for (cIdx in 0 until colCount) {
+                                                val cell = row.getOrNull(cIdx) ?: CellData()
+                                                val display = remember(cell, activeSheet) {
+                                                    FormulaEvaluator.displayValue(cell, activeSheet)
+                                                }
+                                                val isSelected = selectedCell == (rIdx to cIdx)
+                                                val isActiveMatch = activeMatchCell == (rIdx to cIdx)
+                                                val isSearchMatch = searchQuery.isNotBlank() &&
+                                                    display.contains(searchQuery, ignoreCase = true)
+                                                Box(
+                                                    contentAlignment = Alignment.CenterStart,
+                                                    modifier = Modifier
+                                                        .width(116.dp)
+                                                        .height(38.dp)
+                                                        .background(
+                                                            when {
+                                                                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                                                isActiveMatch -> MaterialTheme.colorScheme.tertiaryContainer
+                                                                isSearchMatch -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
+                                                                else -> MaterialTheme.colorScheme.surface
+                                                            },
+                                                        )
+                                                        .border(
+                                                            width = if (isSelected || isActiveMatch) 1.5.dp else 0.5.dp,
+                                                            color = if (isSelected) selectedBorder else borderColor,
+                                                        )
+                                                        .clickable {
+                                                            commitCellEdit()
+                                                            selectedCell = rIdx to cIdx
+                                                            formulaBarText = cell.editableInput
+                                                        }
+                                                        .padding(horizontal = 8.dp),
+                                                ) {
+                                                    Text(
+                                                        text = display,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -568,13 +678,16 @@ fun SpreadsheetViewerScreen(
                         // Sheet Tabs for multi-sheet XLSX
                         if (wb.sheets.size > 1) {
                             HorizontalDivider()
-                            ScrollableTabRow(selectedTabIndex = activeSheetIndex) {
+                            ScrollableTabRow(selectedTabIndex = safeSheetIdx) {
                                 wb.sheets.forEachIndexed { idx, sheet ->
                                     Tab(
-                                        selected = activeSheetIndex == idx,
+                                        selected = safeSheetIdx == idx,
                                         onClick = {
+                                            commitCellEdit()
                                             activeSheetIndex = idx
                                             selectedCell = null
+                                            formulaBarText = ""
+                                            matchCursor = 0
                                         },
                                         text = { Text(sheet.name) },
                                     )

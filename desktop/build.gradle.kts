@@ -36,7 +36,8 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe)
             packageName = "ArifsDocViewer"
-            packageVersion = "4.0.0"
+            packageVersion = "4.0.1"
+            includeAllModules = true
             description = "Minimal Document Viewer, Light Editor & Offline PDF Toolkit"
             vendor = "ArifsDocViewer"
 

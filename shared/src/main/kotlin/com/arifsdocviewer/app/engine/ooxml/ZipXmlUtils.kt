@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.OutputKeys
 import javax.xml.transform.TransformerFactory
@@ -70,6 +71,13 @@ internal object ZipXmlUtils {
     fun parseXml(bytes: ByteArray): Document {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
+            isXIncludeAware = false
+            isExpandEntityReferences = false
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setFeature("http://xml.org/sax/features/external-general-entities", false)
+            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+            setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
         }
         return factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
     }
@@ -142,5 +150,20 @@ internal object ZipXmlUtils {
                 else -> append(c)
             }
         }
+    }
+
+    fun resolveOoxmlPath(baseDir: String, relative: String): String {
+        val normalizedBase = if (baseDir.isEmpty() || baseDir.endsWith("/")) baseDir else "$baseDir/"
+        val raw = if (relative.startsWith("/")) relative.removePrefix("/") else normalizedBase + relative
+        val segments = raw.split('/').filter { it.isNotEmpty() }
+        val stack = ArrayDeque<String>()
+        for (seg in segments) {
+            when (seg) {
+                "." -> Unit
+                ".." -> if (stack.isNotEmpty()) stack.removeLast()
+                else -> stack.addLast(seg)
+            }
+        }
+        return stack.joinToString("/")
     }
 }

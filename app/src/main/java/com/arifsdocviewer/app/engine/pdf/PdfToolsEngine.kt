@@ -322,6 +322,9 @@ object PdfToolsEngine {
             "Enter watermark text or enable page numbers."
         }
         val cleanWatermark = sanitizeWinAnsi(config.text)
+        if (config.text.isNotBlank() && cleanWatermark.isBlank() && !config.addPageNumbers) {
+            throw IllegalArgumentException("Watermark text must contain supported Latin characters.")
+        }
         val r = (config.colorArgb shr 16) and 0xFF
         val g = (config.colorArgb shr 8) and 0xFF
         val b = config.colorArgb and 0xFF
@@ -330,7 +333,9 @@ object PdfToolsEngine {
             val total = doc.numberOfPages
             for (idx in 0 until total) {
                 val page = doc.getPage(idx)
-                val box = page.mediaBox
+                val box = page.cropBox ?: page.mediaBox
+                val ox = box.lowerLeftX
+                val oy = box.lowerLeftY
                 PDPageContentStream(
                     doc,
                     page,
@@ -353,14 +358,18 @@ object PdfToolsEngine {
                             WatermarkPosition.DIAGONAL_CENTER -> {
                                 val fontSize = (baseSize * scale).coerceIn(14f, 84f)
                                 val rad = Math.toRadians(config.rotationDegrees.toDouble())
+                                val textW = runCatching {
+                                    PDType1Font.HELVETICA_BOLD.getStringWidth(cleanWatermark) / 1000f * fontSize
+                                }.getOrElse { cleanWatermark.length * fontSize * 0.55f }
+                                val cx = ox + box.width / 2f
+                                val cy = oy + box.height / 2f
+                                val cosR = kotlin.math.cos(rad).toFloat()
+                                val sinR = kotlin.math.sin(rad).toFloat()
+                                val tx = cx - (textW / 2f) * cosR + (fontSize * 0.35f) * sinR
+                                val ty = cy - (textW / 2f) * sinR - (fontSize * 0.35f) * cosR
                                 cs.beginText()
                                 cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
-                                val matrix = com.tom_roush.pdfbox.util.Matrix.getRotateInstance(
-                                    rad,
-                                    box.width * 0.22f,
-                                    box.height * 0.42f,
-                                )
-                                cs.setTextMatrix(matrix)
+                                cs.setTextMatrix(com.tom_roush.pdfbox.util.Matrix.getRotateInstance(rad, tx, ty))
                                 runCatching { cs.showText(cleanWatermark) }
                                 cs.endText()
                             }
@@ -371,8 +380,8 @@ object PdfToolsEngine {
                                 val rows = 4
                                 for (row in 0 until rows) {
                                     for (col in 0 until cols) {
-                                        val tx = box.width * (0.10f + col * 0.32f)
-                                        val ty = box.height * (0.14f + row * 0.24f)
+                                        val tx = ox + box.width * (0.10f + col * 0.32f)
+                                        val ty = oy + box.height * (0.14f + row * 0.24f)
                                         cs.beginText()
                                         cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
                                         cs.setTextMatrix(com.tom_roush.pdfbox.util.Matrix.getRotateInstance(rad, tx, ty))
@@ -383,20 +392,24 @@ object PdfToolsEngine {
                             }
                             WatermarkPosition.TOP_HEADER -> {
                                 val fontSize = (14f * scale).coerceIn(10f, 32f)
-                                val estW = cleanWatermark.length * fontSize * 0.55f
+                                val estW = runCatching {
+                                    PDType1Font.HELVETICA_BOLD.getStringWidth(cleanWatermark) / 1000f * fontSize
+                                }.getOrElse { cleanWatermark.length * fontSize * 0.55f }
                                 cs.beginText()
                                 cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
-                                cs.newLineAtOffset(((box.width - estW) / 2f).coerceAtLeast(24f), box.height - 36f)
+                                cs.newLineAtOffset(ox + ((box.width - estW) / 2f).coerceAtLeast(24f), oy + box.height - 36f)
                                 runCatching { cs.showText(cleanWatermark) }
                                 cs.endText()
                             }
                             WatermarkPosition.BOTTOM_FOOTER -> {
                                 val fontSize = (14f * scale).coerceIn(10f, 32f)
-                                val estW = cleanWatermark.length * fontSize * 0.55f
+                                val estW = runCatching {
+                                    PDType1Font.HELVETICA_BOLD.getStringWidth(cleanWatermark) / 1000f * fontSize
+                                }.getOrElse { cleanWatermark.length * fontSize * 0.55f }
                                 val footerY = if (config.addPageNumbers) 38f else 22f
                                 cs.beginText()
                                 cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
-                                cs.newLineAtOffset(((box.width - estW) / 2f).coerceAtLeast(24f), footerY)
+                                cs.newLineAtOffset(ox + ((box.width - estW) / 2f).coerceAtLeast(24f), oy + footerY)
                                 runCatching { cs.showText(cleanWatermark) }
                                 cs.endText()
                             }
@@ -406,10 +419,13 @@ object PdfToolsEngine {
                     if (config.addPageNumbers) {
                         cs.saveGraphicsState()
                         val label = "${idx + 1} / $total"
+                        val labelW = runCatching {
+                            PDType1Font.HELVETICA.getStringWidth(label) / 1000f * 10f
+                        }.getOrElse { label.length * 5.2f }
                         cs.setNonStrokingColor(0.35f, 0.35f, 0.35f)
                         cs.beginText()
                         cs.setFont(PDType1Font.HELVETICA, 10f)
-                        cs.newLineAtOffset(box.width / 2f - label.length * 2.6f, 16f)
+                        cs.newLineAtOffset(ox + (box.width - labelW) / 2f, oy + 16f)
                         runCatching { cs.showText(label) }
                         cs.endText()
                         cs.restoreGraphicsState()
@@ -465,7 +481,9 @@ object PdfToolsEngine {
                         for (pageIdx in 0 until totalPages) {
                             onProgress(pageIdx + 1, totalPages)
                             val pageBitmap = renderer.openPage(pageIdx).use { page ->
-                                val scale = 2.0f
+                                val maxOcrDim = 2200f
+                                val longest = maxOf(page.width, page.height).coerceAtLeast(1).toFloat()
+                                val scale = min(2.0f, maxOcrDim / longest)
                                 val bmp = Bitmap.createBitmap(
                                     (page.width * scale).toInt().coerceAtLeast(1),
                                     (page.height * scale).toInt().coerceAtLeast(1),
@@ -476,44 +494,75 @@ object PdfToolsEngine {
                                 bmp
                             }
 
-                            val visionText = recognizer.process(InputImage.fromBitmap(pageBitmap, 0)).await()
-                            if (visionText.text.isNotBlank()) {
-                                fullTextBuilder.append("--- Page ").append(pageIdx + 1).append(" ---\n")
-                                fullTextBuilder.append(visionText.text).append("\n\n")
-                            }
+                            try {
+                                val visionText = recognizer.process(InputImage.fromBitmap(pageBitmap, 0)).await()
+                                if (visionText.text.isNotBlank()) {
+                                    fullTextBuilder.append("--- Page ").append(pageIdx + 1).append(" ---\n")
+                                    fullTextBuilder.append(visionText.text).append("\n\n")
+                                }
 
-                            if (pageIdx < doc.numberOfPages) {
-                                val pdPage = doc.getPage(pageIdx)
-                                val mediaBox = pdPage.mediaBox
-                                val scaleX = mediaBox.width / pageBitmap.width.toFloat()
-                                val scaleY = mediaBox.height / pageBitmap.height.toFloat()
+                                if (pageIdx < doc.numberOfPages) {
+                                    val pdPage = doc.getPage(pageIdx)
+                                    val pageBox = pdPage.cropBox ?: pdPage.mediaBox
+                                    val rot = ((pdPage.rotation % 360) + 360) % 360
+                                    val bw = pageBitmap.width.coerceAtLeast(1).toFloat()
+                                    val bh = pageBitmap.height.coerceAtLeast(1).toFloat()
 
-                                PDPageContentStream(
-                                    doc,
-                                    pdPage,
-                                    PDPageContentStream.AppendMode.APPEND,
-                                    true,
-                                    true,
-                                ).use { cs ->
-                                    cs.setRenderingMode(RenderingMode.NEITHER)
-                                    for (block in visionText.textBlocks) {
-                                        for (line in block.lines) {
-                                            val box = line.boundingBox ?: continue
-                                            val safeText = sanitizeWinAnsi(line.text)
-                                            if (safeText.isBlank()) continue
-                                            val fontSize = ((box.height() * scaleY) * 0.85f).coerceIn(6f, 48f)
-                                            val x = (box.left * scaleX).coerceIn(0f, mediaBox.width)
-                                            val y = (mediaBox.height - box.bottom * scaleY).coerceIn(0f, mediaBox.height)
-                                            cs.beginText()
-                                            cs.setFont(PDType1Font.HELVETICA, fontSize)
-                                            cs.newLineAtOffset(x, y)
-                                            runCatching { cs.showText(safeText) }
-                                            cs.endText()
+                                    PDPageContentStream(
+                                        doc,
+                                        pdPage,
+                                        PDPageContentStream.AppendMode.APPEND,
+                                        true,
+                                        true,
+                                    ).use { cs ->
+                                        cs.setRenderingMode(RenderingMode.NEITHER)
+                                        for (block in visionText.textBlocks) {
+                                            for (line in block.lines) {
+                                                val box = line.boundingBox ?: continue
+                                                val safeText = sanitizeWinAnsi(line.text)
+                                                if (safeText.isBlank()) continue
+                                                val uLeft = (box.left / bw).coerceIn(0f, 1f)
+                                                val uBottom = (box.bottom / bh).coerceIn(0f, 1f)
+                                                val hFrac = (box.height() / bh).coerceIn(0f, 1f)
+
+                                                val (fontSize, textMatrix) = when (rot) {
+                                                    90 -> {
+                                                        val fs = (hFrac * pageBox.width * 0.85f).coerceIn(6f, 48f)
+                                                        val px = pageBox.lowerLeftX + uBottom * pageBox.width
+                                                        val py = pageBox.lowerLeftY + uLeft * pageBox.height
+                                                        fs to com.tom_roush.pdfbox.util.Matrix.getRotateInstance(Math.PI / 2.0, px, py)
+                                                    }
+                                                    180 -> {
+                                                        val fs = (hFrac * pageBox.height * 0.85f).coerceIn(6f, 48f)
+                                                        val px = pageBox.upperRightX - uLeft * pageBox.width
+                                                        val py = pageBox.lowerLeftY + uBottom * pageBox.height
+                                                        fs to com.tom_roush.pdfbox.util.Matrix.getRotateInstance(Math.PI, px, py)
+                                                    }
+                                                    270 -> {
+                                                        val fs = (hFrac * pageBox.width * 0.85f).coerceIn(6f, 48f)
+                                                        val px = pageBox.upperRightX - uBottom * pageBox.width
+                                                        val py = pageBox.upperRightY - uLeft * pageBox.height
+                                                        fs to com.tom_roush.pdfbox.util.Matrix.getRotateInstance(-Math.PI / 2.0, px, py)
+                                                    }
+                                                    else -> {
+                                                        val fs = (hFrac * pageBox.height * 0.85f).coerceIn(6f, 48f)
+                                                        val px = pageBox.lowerLeftX + uLeft * pageBox.width
+                                                        val py = pageBox.upperRightY - uBottom * pageBox.height
+                                                        fs to com.tom_roush.pdfbox.util.Matrix.getTranslateInstance(px, py)
+                                                    }
+                                                }
+                                                cs.beginText()
+                                                cs.setFont(PDType1Font.HELVETICA, fontSize)
+                                                cs.setTextMatrix(textMatrix)
+                                                runCatching { cs.showText(safeText) }
+                                                cs.endText()
+                                            }
                                         }
                                     }
                                 }
+                            } finally {
+                                pageBitmap.recycle()
                             }
-                            pageBitmap.recycle()
                         }
 
                         val out = ByteArrayOutputStream()
@@ -539,7 +588,7 @@ object PdfToolsEngine {
         context: Context,
         pdfBytes: ByteArray,
         targetWidthPx: Int = 240,
-        maxPages: Int = Int.MAX_VALUE,
+        maxPages: Int = 120,
     ): List<Bitmap> = withContext(Dispatchers.Default) {
         val tempFile = File(context.cacheDir, "thumb_${System.currentTimeMillis()}.pdf")
         tempFile.writeBytes(pdfBytes)
@@ -547,11 +596,14 @@ object PdfToolsEngine {
             ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
                     val count = renderer.pageCount.coerceAtMost(maxPages)
+                    val maxHeightPx = (targetWidthPx * 3).coerceIn(targetWidthPx, 2400)
                     List(count) { index ->
                         renderer.openPage(index).use { page ->
-                            val aspect = page.height.toFloat() / page.width.coerceAtLeast(1).toFloat()
-                            val width = targetWidthPx
-                            val height = (targetWidthPx * aspect).toInt().coerceAtLeast(1)
+                            val pageW = page.width.coerceAtLeast(1)
+                            val pageH = page.height.coerceAtLeast(1)
+                            val scale = min(targetWidthPx.toFloat() / pageW, maxHeightPx.toFloat() / pageH)
+                            val width = (pageW * scale).toInt().coerceAtLeast(1)
+                            val height = (pageH * scale).toInt().coerceAtLeast(1)
                             val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                             bmp.eraseColor(Color.WHITE)
                             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -580,5 +632,14 @@ object PdfToolsEngine {
     }
 
     private fun sanitizeWinAnsi(input: String): String =
-        input.map { ch -> if (ch.code in 32..126) ch else ' ' }.joinToString("").trim()
+        input.map { ch ->
+            when {
+                ch.code in 32..126 || ch.code in 160..255 -> ch
+                ch == '\u2013' || ch == '\u2014' -> '-'
+                ch == '\u2018' || ch == '\u2019' -> '\''
+                ch == '\u201C' || ch == '\u201D' -> '"'
+                ch == '\u2022' -> '*'
+                else -> ' '
+            }
+        }.joinToString("").trim()
 }

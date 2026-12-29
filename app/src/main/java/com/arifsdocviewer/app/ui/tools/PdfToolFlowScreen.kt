@@ -76,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -255,6 +256,21 @@ fun PdfToolFlowScreen(
         }
     }
 
+    fun formatToolError(e: Throwable, fallback: String): String {
+        val msg = e.message.orEmpty()
+        if (msg.contains("password", ignoreCase = true) || msg.contains("encrypted", ignoreCase = true)) {
+            return if (tool == PdfToolType.UNLOCK_PDF) {
+                "Incorrect password — please check the password and try again."
+            } else {
+                "This PDF is password-protected. Use Unlock PDF first."
+            }
+        }
+        if (SafFileHelper.isPermissionDeniedError(e)) {
+            return "File access expired — tap Browse to re-select this file."
+        }
+        return msg.ifBlank { fallback }
+    }
+
     fun loadSingleSelectedFile(uri: Uri, name: String) {
         selectedFiles = listOf(uri to name)
         selectedFileSizeBytes = SafFileHelper.getMetadata(context, uri).sizeBytes.coerceAtLeast(0L)
@@ -282,15 +298,23 @@ fun PdfToolFlowScreen(
                     selectedPageIndices = emptySet()
                     pageRangeInput = SplitPlanHelper.splitInHalfExpression(thumbs.size)
                 } catch (e: Exception) {
-                    errorText = if (SafFileHelper.isPermissionDeniedError(e)) {
-                        "File access expired — tap Browse to re-select this file."
-                    } else {
-                        e.message ?: "Failed to load PDF pages."
-                    }
+                    errorText = formatToolError(e, "Failed to load PDF pages.")
                 } finally {
                     isBusy = false
                 }
             }
+        }
+    }
+
+    val isSingleFileTool = tool != PdfToolType.MERGE_PDF &&
+        tool != PdfToolType.JPG_TO_PDF &&
+        tool != PdfToolType.SCAN_TO_PDF
+
+    LaunchedEffect(Unit) {
+        if (isSingleFileTool && !startedWithDirectPreview && initialSharedUris.size == 1) {
+            val uri = initialSharedUris.first()
+            val name = selectedFiles.firstOrNull()?.second ?: SafFileHelper.getMetadata(context, uri).displayName
+            loadSingleSelectedFile(uri, name)
         }
     }
 
@@ -562,7 +586,9 @@ fun PdfToolFlowScreen(
                         val res = PdfToolsEngine.compressPdf(bytes, compressionQualityPercent)
                         outputPdfs = listOf("compressed_$name" to res.bytes)
                         val savedPct = if (res.originalSizeBytes > 0) {
-                            ((res.originalSizeBytes - res.compressedSizeBytes) * 100 / res.originalSizeBytes).coerceAtLeast(0)
+                            (((res.originalSizeBytes.toLong() - res.compressedSizeBytes.toLong()) * 100L) / res.originalSizeBytes.toLong())
+                                .toInt()
+                                .coerceAtLeast(0)
                         } else 0
                         statusText = "${SafFileHelper.formatFileSize(res.originalSizeBytes.toLong())} → " +
                             "${SafFileHelper.formatFileSize(res.compressedSizeBytes.toLong())} ($savedPct% smaller, ${res.imagesRecompressed} images optimized)"
@@ -673,11 +699,7 @@ fun PdfToolFlowScreen(
                     feedback.dismiss()
                 }
             } catch (e: Exception) {
-                errorText = if (SafFileHelper.isPermissionDeniedError(e)) {
-                    "File access expired — tap Browse to re-select this file."
-                } else {
-                    e.message ?: "Operation failed."
-                }
+                errorText = formatToolError(e, "Operation failed.")
                 feedback.showError(errorText!!)
             } finally {
                 isBusy = false
@@ -903,10 +925,6 @@ fun PdfToolFlowScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            val isSingleFileTool = tool != PdfToolType.MERGE_PDF &&
-                                tool != PdfToolType.JPG_TO_PDF &&
-                                tool != PdfToolType.SCAN_TO_PDF
-
                             if (isSingleFileTool && selectedFiles.isEmpty()) {
                                 DocumentPickerPane(
                                     title = "Recent Files",

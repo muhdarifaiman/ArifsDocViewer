@@ -103,6 +103,18 @@ fun SettingsScreen(
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var pendingUpdateInfo by remember { mutableStateOf<RemoteVersionInfo?>(null) }
     var cacheStats by remember { mutableStateOf<CacheStats?>(null) }
+    var downloadsAllowed by remember { mutableStateOf(SafFileHelper.hasAllFilesAccess()) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                downloadsAllowed = SafFileHelper.hasAllFilesAccess()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         cacheStats = AppCacheManager.computeCacheStats(context)
@@ -254,7 +266,6 @@ fun SettingsScreen(
 
             // 3. Granular Folder Access Control (Selected Folders + Optional Root Downloads)
             item {
-                val downloadsAllowed = SafFileHelper.hasAllFilesAccess()
                 SettingsSection("Folder Access & Auto-Populate") {
                     Text(
                         text = "Selected Folders (Recommended)",
@@ -303,10 +314,19 @@ fun SettingsScreen(
                                         )
                                         IconButton(
                                             onClick = {
-                                                SafFileHelper.releaseFolderPermission(context, folder.uriString)
+                                                val stillUsedAsSaveDest = settings.defaultSaveFolderUri == folder.uriString
+                                                if (!stillUsedAsSaveDest) {
+                                                    SafFileHelper.releaseFolderPermission(context, folder.uriString)
+                                                }
                                                 scope.launch {
                                                     settingsRepository.removeAllowedFolder(folder.uriString)
-                                                    feedback.showDeleted("Removed ${folder.label} & revoked access")
+                                                    feedback.showDeleted(
+                                                        if (stillUsedAsSaveDest) {
+                                                            "Removed ${folder.label} from watched folders"
+                                                        } else {
+                                                            "Removed ${folder.label} & revoked access"
+                                                        },
+                                                    )
                                                 }
                                             },
                                         ) {

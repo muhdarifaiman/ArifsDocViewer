@@ -30,8 +30,11 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.BrandingWatermark
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BrandingWatermark
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Merge
+import androidx.compose.material.icons.outlined.RotateRight
 import androidx.compose.material.icons.outlined.SaveAs
 import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material.icons.outlined.TableChart
@@ -71,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -108,7 +113,7 @@ enum class DesktopPdfTool(
     EXTRACT_PAGES("Extract Pages", "Save selected pages into a new PDF", Icons.Outlined.AutoAwesome),
     ORGANIZE_PDF("Organize Pages", "Reorder or rotate PDF pages", Icons.Outlined.GridView),
     COMPRESS_PDF("Compress PDF", "Reduce PDF file size offline", Icons.Outlined.Compress),
-    JPG_TO_PDF("Images to PDF", "Convert PNG / JPG / WebP into PDF", Icons.Outlined.Image),
+    JPG_TO_PDF("Images to PDF", "Convert PNG / JPG into PDF", Icons.Outlined.Image),
     WATERMARK_PDF("Watermark & Numbers", "Stamp custom text & page numbers", Icons.AutoMirrored.Outlined.BrandingWatermark),
     PROTECT_PDF("Protect PDF", "Encrypt PDF with a password", Icons.Outlined.Lock),
     UNLOCK_PDF("Unlock PDF", "Remove password protection", Icons.Outlined.LockOpen),
@@ -341,11 +346,19 @@ fun DesktopToolFlowScreen(
             errorText?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             if (stepPreview) {
+                var savedIndices by remember(outputs) { mutableStateOf<Set<Int>>(emptySet()) }
                 val item = outputs.getOrNull(activeOutputIdx)
                 if (outputs.size > 1) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         itemsIndexed(outputs) { idx, pair ->
-                            FilterChip(selected = activeOutputIdx == idx, onClick = { activeOutputIdx = idx }, label = { Text(pair.first) })
+                            FilterChip(
+                                selected = activeOutputIdx == idx,
+                                onClick = { activeOutputIdx = idx },
+                                leadingIcon = if (idx in savedIndices) {
+                                    { Icon(Icons.Outlined.Check, contentDescription = null) }
+                                } else null,
+                                label = { Text(pair.first) },
+                            )
                         }
                     }
                 }
@@ -381,15 +394,24 @@ fun DesktopToolFlowScreen(
                                 scope.launch {
                                     val dest = DesktopFileHelper.pickSaveFile(item.first, "Save Output PDF") ?: return@launch
                                     withContext(Dispatchers.IO) { dest.writeBytes(item.second) }
-                                    snackbar.showSnackbar("Saved ${dest.name}")
-                                    onOpenGeneratedPdf(dest)
+                                    savedIndices = savedIndices + activeOutputIdx
+                                    if (outputs.size <= 1) {
+                                        onOpenGeneratedPdf(dest)
+                                    } else {
+                                        snackbar.showSnackbar("Saved ${dest.name} (${savedIndices.size}/${outputs.size})")
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Outlined.SaveAs, null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Save PDF")
+                            Text(if (activeOutputIdx in savedIndices) "Save Again" else "Save PDF")
+                        }
+                        if (outputs.size > 1) {
+                            OutlinedButton(onClick = onNavigateBack, modifier = Modifier.weight(1f)) {
+                                Text("Done")
+                            }
                         }
                     }
                 }
@@ -401,7 +423,7 @@ fun DesktopToolFlowScreen(
                     if (tool == DesktopPdfTool.JPG_TO_PDF) {
                         Button(onClick = {
                             scope.launch {
-                                val picked = DesktopFileHelper.pickOpenMultipleFiles("Select Images", setOf("jpg", "jpeg", "png", "webp"))
+                                val picked = DesktopFileHelper.pickOpenMultipleFiles("Select Images", setOf("jpg", "jpeg", "png"))
                                 if (picked.isNotEmpty()) imageFiles = imageFiles + picked
                             }
                         }) {
@@ -507,6 +529,92 @@ fun DesktopToolFlowScreen(
                                     }
                                 }
                             }
+                            DesktopPdfTool.ORGANIZE_PDF -> {
+                                if (thumbnails.isNotEmpty()) {
+                                    Text("Reorder, rotate, or remove pages (${pageOps.size} pages):")
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        itemsIndexed(pageOps) { idx, op ->
+                                            val bmp = thumbnails.getOrNull(op.originalIndex)
+                                            Card(
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.width(140.dp),
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                    modifier = Modifier.padding(6.dp),
+                                                ) {
+                                                    if (bmp != null) {
+                                                        Box(
+                                                            contentAlignment = Alignment.Center,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(140.dp),
+                                                        ) {
+                                                            Image(
+                                                                bmp,
+                                                                contentDescription = null,
+                                                                contentScale = ContentScale.Fit,
+                                                                modifier = Modifier
+                                                                    .fillMaxSize()
+                                                                    .graphicsLayer { rotationZ = op.extraRotationDegrees.toFloat() },
+                                                            )
+                                                        }
+                                                    }
+                                                    val rotText = if (op.extraRotationDegrees != 0) " (${op.extraRotationDegrees}°)" else ""
+                                                    Text("p.${op.originalIndex + 1}$rotText", style = MaterialTheme.typography.labelSmall)
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        IconButton(
+                                                            enabled = idx > 0,
+                                                            onClick = {
+                                                                val mutable = pageOps.toMutableList()
+                                                                val item = mutable.removeAt(idx)
+                                                                mutable.add(idx - 1, item)
+                                                                pageOps = mutable
+                                                            },
+                                                        ) {
+                                                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Move Left")
+                                                        }
+                                                        IconButton(
+                                                            onClick = {
+                                                                val mutable = pageOps.toMutableList()
+                                                                mutable[idx] = op.copy(extraRotationDegrees = (op.extraRotationDegrees + 90) % 360)
+                                                                pageOps = mutable
+                                                            },
+                                                        ) {
+                                                            Icon(Icons.Outlined.RotateRight, contentDescription = "Rotate 90°")
+                                                        }
+                                                        IconButton(
+                                                            enabled = pageOps.size > 1,
+                                                            onClick = {
+                                                                val mutable = pageOps.toMutableList()
+                                                                mutable.removeAt(idx)
+                                                                pageOps = mutable
+                                                            },
+                                                        ) {
+                                                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove Page")
+                                                        }
+                                                        IconButton(
+                                                            enabled = idx < pageOps.lastIndex,
+                                                            onClick = {
+                                                                val mutable = pageOps.toMutableList()
+                                                                val item = mutable.removeAt(idx)
+                                                                mutable.add(idx + 1, item)
+                                                                pageOps = mutable
+                                                            },
+                                                        ) {
+                                                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Move Right")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             DesktopPdfTool.COMPRESS_PDF -> {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     CompressionLevel.entries.forEach { lvl ->
@@ -548,6 +656,7 @@ fun DesktopToolFlowScreen(
                 val canProceed = when (tool) {
                     DesktopPdfTool.MERGE_PDF -> selectedFiles.size >= 2
                     DesktopPdfTool.JPG_TO_PDF -> imageFiles.isNotEmpty()
+                    DesktopPdfTool.ORGANIZE_PDF -> selectedFiles.isNotEmpty() && pageOps.isNotEmpty()
                     DesktopPdfTool.PROTECT_PDF, DesktopPdfTool.UNLOCK_PDF -> selectedFiles.isNotEmpty() && password.isNotEmpty()
                     else -> selectedFiles.isNotEmpty()
                 }

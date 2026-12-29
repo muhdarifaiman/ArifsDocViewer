@@ -5,6 +5,7 @@ import org.w3c.dom.Document
 import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.util.Locale
 import kotlin.math.abs
 
 data class CellData(
@@ -150,7 +151,7 @@ object SpreadsheetEngine {
             val name = ZipXmlUtils.attrByLocalName(sheetEl, "name") ?: "Sheet${idx + 1}"
             val rId = ZipXmlUtils.attrByLocalName(sheetEl, "id")
             val target = rId?.let { relsMap[it] } ?: "worksheets/sheet${idx + 1}.xml"
-            val path = if (target.startsWith("xl/")) target else "xl/${target.removePrefix("/")}"
+            val path = ZipXmlUtils.resolveOoxmlPath("xl/", target)
             val sheetBytes = entries[path] ?: continue
             val parsedRows = parseWorksheet(sheetBytes, sharedStrings)
             sheets.add(SheetData(name = name, sheetPath = path, rows = parsedRows))
@@ -364,7 +365,7 @@ object FormulaEvaluator {
     private fun evaluateCondition(cond: String, sheet: SheetData, depth: Int): Boolean {
         val ops = listOf(">=", "<=", "<>", "!=", "=", ">", "<")
         for (op in ops) {
-            val idx = cond.indexOf(op)
+            val idx = indexOfOutsideQuotes(cond, op)
             if (idx > 0) {
                 val leftStr = cond.substring(0, idx).trim()
                 val rightStr = cond.substring(idx + op.length).trim()
@@ -381,44 +382,81 @@ object FormulaEvaluator {
                         else -> false
                     }
                 }
+                val leftText = resolveConditionString(leftStr, sheet, depth)
+                val rightText = resolveConditionString(rightStr, sheet, depth)
+                return when (op) {
+                    "=" -> leftText.equals(rightText, ignoreCase = true)
+                    "<>", "!=" -> !leftText.equals(rightText, ignoreCase = true)
+                    ">=" -> leftText >= rightText
+                    "<=" -> leftText <= rightText
+                    ">" -> leftText > rightText
+                    "<" -> leftText < rightText
+                    else -> false
+                }
             }
         }
         return false
     }
 
+    private fun indexOfOutsideQuotes(input: String, op: String): Int {
+        var inQuotes = false
+        var i = 0
+        while (i <= input.length - op.length) {
+            val ch = input[i]
+            if (ch == '"') {
+                inQuotes = !inQuotes
+            } else if (!inQuotes && input.startsWith(op, i)) {
+                return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun resolveConditionString(token: String, sheet: SheetData, depth: Int): String {
+        val trimmed = token.trim()
+        if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) {
+            return trimmed.substring(1, trimmed.length - 1)
+        }
+        val coords = SpreadsheetEngine.cellRefToIndices(trimmed)
+        if (coords != null) {
+            return displayValue(sheet.cellAt(coords.first, coords.second), sheet, depth + 1)
+        }
+        return trimmed
+    }
+
     private fun resolveFunctionsAndRefs(expr: String, sheet: SheetData, depth: Int): String {
         var current = expr
-        val fnRegex = Regex("""(SUM|AVERAGE|AVG|MIN|MAX|COUNT|IF)\(([^()]*)\)""", RegexOption.IGNORE_CASE)
+        val fnNames = listOf("AVERAGE", "COUNT", "SUM", "AVG", "MIN", "MAX", "IF")
         var guard = 0
-        while (fnRegex.containsMatchIn(current) && guard++ < 20) {
-            current = fnRegex.replace(current) { match ->
-                val fn = match.groupValues[1].uppercase()
-                val argsRaw = match.groupValues[2]
-                if (fn == "IF") {
-                    val args = splitTopLevelArgs(argsRaw)
-                    if (args.size >= 2) {
-                        val cond = evaluateCondition(args[0], sheet, depth)
-                        val branch = if (cond) args[1] else args.getOrNull(2) ?: "0"
-                        resolveFunctionsAndRefs(branch.trim(), sheet, depth)
-                    } else {
-                        "0"
-                    }
+        while (guard++ < 32) {
+            val call = findFirstFunctionCall(current, fnNames) ?: break
+            val (startIdx, endIdx, fn, argsRaw) = call
+            val replacement = if (fn == "IF") {
+                val args = splitTopLevelArgs(argsRaw)
+                if (args.size >= 2) {
+                    val cond = evaluateCondition(args[0], sheet, depth)
+                    val branch = if (cond) args[1] else args.getOrNull(2) ?: "0"
+                    resolveFunctionsAndRefs(branch.trim(), sheet, depth)
                 } else {
-                    val values = collectNumericValues(argsRaw, sheet, depth)
-                    val agg = when (fn) {
-                        "SUM" -> values.sum()
-                        "AVERAGE", "AVG" -> if (values.isEmpty()) 0.0 else values.average()
-                        "MIN" -> values.minOrNull() ?: 0.0
-                        "MAX" -> values.maxOrNull() ?: 0.0
-                        "COUNT" -> values.size.toDouble()
-                        else -> 0.0
-                    }
-                    agg.toString()
+                    "0"
                 }
+            } else {
+                val values = collectNumericValues(argsRaw, sheet, depth)
+                val agg = when (fn) {
+                    "SUM" -> values.sum()
+                    "AVERAGE", "AVG" -> if (values.isEmpty()) 0.0 else values.average()
+                    "MIN" -> values.minOrNull() ?: 0.0
+                    "MAX" -> values.maxOrNull() ?: 0.0
+                    "COUNT" -> values.size.toDouble()
+                    else -> 0.0
+                }
+                agg.toString()
             }
+            current = current.substring(0, startIdx) + replacement + current.substring(endIdx)
         }
 
-        val cellRefRegex = Regex("""\$?[A-Za-z]{1,3}\$?[0-9]{1,6}""")
+        val cellRefRegex = Regex("""(?<![0-9.])\$?[A-Za-z]{1,3}\$?[0-9]{1,6}(?![0-9.])""")
         current = cellRefRegex.replace(current) { match ->
             val coords = SpreadsheetEngine.cellRefToIndices(match.value)
             if (coords != null) {
@@ -432,10 +470,67 @@ object FormulaEvaluator {
         return current
     }
 
+    private data class FunctionCallMatch(
+        val startIdx: Int,
+        val endIdx: Int,
+        val fnName: String,
+        val argsRaw: String,
+    )
+
+    private fun findFirstFunctionCall(expr: String, fnNames: List<String>): FunctionCallMatch? {
+        var inQuotes = false
+        var i = 0
+        while (i < expr.length) {
+            val ch = expr[i]
+            if (ch == '"') {
+                inQuotes = !inQuotes
+                i++
+                continue
+            }
+            if (!inQuotes) {
+                val prevOk = i == 0 || (!expr[i - 1].isLetterOrDigit() && expr[i - 1] != '_')
+                if (prevOk) {
+                    for (fn in fnNames) {
+                        val openParenIdx = i + fn.length
+                        if (openParenIdx < expr.length &&
+                            expr.regionMatches(i, fn, 0, fn.length, ignoreCase = true) &&
+                            expr[openParenIdx] == '('
+                        ) {
+                            var parenDepth = 1
+                            var j = openParenIdx + 1
+                            var innerQuotes = false
+                            while (j < expr.length && parenDepth > 0) {
+                                val c = expr[j]
+                                if (c == '"') {
+                                    innerQuotes = !innerQuotes
+                                } else if (!innerQuotes) {
+                                    if (c == '(') parenDepth++
+                                    else if (c == ')') parenDepth--
+                                }
+                                j++
+                            }
+                            if (parenDepth == 0) {
+                                return FunctionCallMatch(
+                                    startIdx = i,
+                                    endIdx = j,
+                                    fnName = fn,
+                                    argsRaw = expr.substring(openParenIdx + 1, j - 1),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
     private fun collectNumericValues(argsRaw: String, sheet: SheetData, depth: Int): List<Double> {
         val result = ArrayList<Double>()
         for (part in splitTopLevelArgs(argsRaw)) {
             val token = part.trim()
+            if (token.isEmpty()) continue
             if (token.contains(':')) {
                 val endpoints = token.split(':')
                 val start = SpreadsheetEngine.cellRefToIndices(endpoints[0].trim())
@@ -460,7 +555,14 @@ object FormulaEvaluator {
                         .toDoubleOrNull()
                         ?.let { result.add(it) }
                 } else {
-                    token.toDoubleOrNull()?.let { result.add(it) }
+                    val direct = token.toDoubleOrNull()
+                    if (direct != null) {
+                        result.add(direct)
+                    } else {
+                        runCatching { evalArithmetic(resolveFunctionsAndRefs(token, sheet, depth)) }
+                            .getOrNull()
+                            ?.let { result.add(it) }
+                    }
                 }
             }
         }
@@ -557,8 +659,17 @@ object FormulaEvaluator {
                     x = parseExpression()
                     if (!eat(')'.code)) throw IllegalArgumentException("Missing ')'")
                 } else if ((ch in '0'.code..'9'.code) || ch == '.'.code) {
-                    while ((ch in '0'.code..'9'.code) || ch == '.'.code || ch == 'E'.code || ch == 'e'.code) {
+                    while ((ch in '0'.code..'9'.code) || ch == '.'.code) {
                         nextChar()
+                    }
+                    if (ch == 'E'.code || ch == 'e'.code) {
+                        nextChar()
+                        if (ch == '+'.code || ch == '-'.code) {
+                            nextChar()
+                        }
+                        while (ch in '0'.code..'9'.code) {
+                            nextChar()
+                        }
                     }
                     x = expr.substring(startPos, pos).toDouble()
                 } else {
@@ -575,7 +686,7 @@ object FormulaEvaluator {
         } else if (abs(value - value.toLong()) < 1e-9) {
             value.toLong().toString()
         } else {
-            String.format("%.4f", value).trimEnd('0').trimEnd('.')
+            String.format(Locale.US, "%.4f", value).trimEnd('0').trimEnd('.')
         }
     }
 }

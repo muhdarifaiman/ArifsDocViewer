@@ -16,8 +16,11 @@ object PageRangeParser {
                 val parts = trimmed.split('-', limit = 2)
                 val start = parts[0].trim().toIntOrNull() ?: continue
                 val end = parts[1].trim().toIntOrNull() ?: continue
-                val low = minOf(start, end).coerceIn(1, totalPages)
-                val high = maxOf(start, end).coerceIn(1, totalPages)
+                val rawLow = minOf(start, end)
+                val rawHigh = maxOf(start, end)
+                if (rawHigh < 1 || rawLow > totalPages) continue
+                val low = rawLow.coerceIn(1, totalPages)
+                val high = rawHigh.coerceIn(1, totalPages)
                 for (p in low..high) {
                     result.add(p - 1)
                 }
@@ -44,8 +47,11 @@ object PageRangeParser {
                 val parts = trimmed.split('-', limit = 2)
                 val start = parts[0].trim().toIntOrNull() ?: continue
                 val end = parts[1].trim().toIntOrNull() ?: continue
-                val low = minOf(start, end).coerceIn(1, totalPages) - 1
-                val high = maxOf(start, end).coerceIn(1, totalPages) - 1
+                val rawLow = minOf(start, end)
+                val rawHigh = maxOf(start, end)
+                if (rawHigh < 1 || rawLow > totalPages) continue
+                val low = rawLow.coerceIn(1, totalPages) - 1
+                val high = rawHigh.coerceIn(1, totalPages) - 1
                 ranges.add(low..high)
             } else {
                 val single = trimmed.toIntOrNull() ?: continue

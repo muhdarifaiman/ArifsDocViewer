@@ -57,6 +57,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -102,11 +103,13 @@ import com.arifsdocviewer.app.data.FileSortField
 import com.arifsdocviewer.app.data.FilesViewMode
 import com.arifsdocviewer.app.data.RecentDocument
 import com.arifsdocviewer.app.update.AppUpdaterCore
+import com.arifsdocviewer.app.update.DownloadProgress
 import com.arifsdocviewer.app.update.RemoteVersionInfo
 import com.arifsdocviewer.app.update.UpdateCheckResult
 import com.arifsdocviewer.desktop.data.DesktopAppearanceMode
 import com.arifsdocviewer.desktop.data.DesktopColorTheme
 import com.arifsdocviewer.desktop.data.DesktopFileHelper
+import com.arifsdocviewer.desktop.data.DesktopOtaUpdater
 import com.arifsdocviewer.desktop.data.DesktopRecentFilesRepository
 import com.arifsdocviewer.desktop.data.DesktopSettings
 import com.arifsdocviewer.desktop.data.DesktopSettingsRepository
@@ -129,6 +132,7 @@ import java.awt.dnd.DropTargetAdapter
 import java.awt.dnd.DropTargetDropEvent
 import java.io.File
 import java.net.URI
+import java.util.Locale
 
 private const val GITHUB_RELEASES_URL = "https://github.com/muhdarifaiman/ArifsDocViewer/releases/latest"
 private const val UPDATE_VERSION_JSON_URL = "https://github.com/muhdarifaiman/ArifsDocViewer/releases/latest/download/version.json"
@@ -150,6 +154,7 @@ fun main(args: Array<String>) = application {
     val settings by settingsRepo.settings.collectAsState()
 
     var pendingOpenFile by remember { mutableStateOf(initialFile) }
+    var openFileRequestNonce by remember { mutableIntStateOf(0) }
 
     Window(
         onCloseRequest = ::exitApplication,
@@ -157,6 +162,7 @@ fun main(args: Array<String>) = application {
         title = "ArifsDocViewer",
         onKeyEvent = { event ->
             if (event.type == KeyEventType.KeyDown && (event.isCtrlPressed || event.isMetaPressed) && event.key == Key.O) {
+                openFileRequestNonce++
                 true
             } else {
                 false
@@ -168,18 +174,28 @@ fun main(args: Array<String>) = application {
                 window,
                 object : DropTargetAdapter() {
                     override fun drop(dtde: DropTargetDropEvent) {
+                        var completed = false
                         runCatching {
-                            dtde.acceptDrop(DnDConstants.ACTION_COPY)
                             val transferable = dtde.transferable
-                            if (transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
-                                @Suppress("UNCHECKED_CAST")
-                                val dropped = transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>
-                                val firstValid = dropped?.firstOrNull {
-                                    it.isFile && DocumentType.fromMimeOrName(null, it.name) != DocumentType.UNKNOWN
-                                }
-                                if (firstValid != null) pendingOpenFile = firstValid
+                            if (!transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                                dtde.rejectDrop()
+                                return
                             }
-                            dtde.dropComplete(true)
+                            dtde.acceptDrop(DnDConstants.ACTION_COPY)
+                            @Suppress("UNCHECKED_CAST")
+                            val dropped = transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>
+                            val firstValid = dropped?.firstOrNull {
+                                it.isFile && DocumentType.fromMimeOrName(null, it.name) != DocumentType.UNKNOWN
+                            }
+                            if (firstValid != null) {
+                                pendingOpenFile = firstValid
+                                dtde.dropComplete(true)
+                            } else {
+                                dtde.dropComplete(false)
+                            }
+                            completed = true
+                        }.onFailure {
+                            if (!completed) runCatching { dtde.dropComplete(false) }
                         }
                     }
                 },
@@ -197,6 +213,7 @@ fun main(args: Array<String>) = application {
                 settingsRepository = settingsRepo,
                 recentsRepository = recentsRepo,
                 incomingFile = pendingOpenFile,
+                openFileRequestNonce = openFileRequestNonce,
                 onConsumeIncomingFile = { pendingOpenFile = null },
             )
         }
@@ -210,6 +227,7 @@ private fun DesktopRoot(
     settingsRepository: DesktopSettingsRepository,
     recentsRepository: DesktopRecentFilesRepository,
     incomingFile: File?,
+    openFileRequestNonce: Int,
     onConsumeIncomingFile: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -236,6 +254,12 @@ private fun DesktopRoot(
         if (incomingFile != null) {
             openDocument(incomingFile)
             onConsumeIncomingFile()
+        }
+    }
+
+    LaunchedEffect(openFileRequestNonce) {
+        if (openFileRequestNonce > 0) {
+            DesktopFileHelper.pickOpenFile()?.let(::openDocument)
         }
     }
 
@@ -350,9 +374,13 @@ private fun DesktopRoot(
                                     onRevealInFolder = { doc -> DesktopFileHelper.openInOsExplorer(File(doc.uriString)) },
                                     onDelete = { doc ->
                                         val f = File(doc.uriString)
-                                        if (f.delete()) {
+                                        if (!f.exists() || f.delete()) {
                                             recentsRepository.removeRecent(doc.uriString)
                                             syncNonce++
+                                        } else {
+                                            scope.launch {
+                                                snackbar.showSnackbar("Could not delete \"${doc.displayName}\"")
+                                            }
                                         }
                                     },
                                 )
@@ -434,8 +462,20 @@ private fun DesktopRoot(
     }
 
     availableUpdate?.let { remote ->
+        var isDownloading by remember(remote) { mutableStateOf(false) }
+        var progress by remember(remote) { mutableStateOf<DownloadProgress?>(null) }
+        var downloadError by remember(remote) { mutableStateOf<String?>(null) }
+        var downloadedFile by remember(remote) { mutableStateOf<File?>(null) }
+        val installer = remember(remote) { selectDesktopInstaller(remote) }
+
+        fun openReleasesInBrowser() {
+            runCatching {
+                if (Desktop.isDesktopSupported()) Desktop.getDesktop().browse(URI(GITHUB_RELEASES_URL))
+            }
+        }
+
         AlertDialog(
-            onDismissRequest = { availableUpdate = null },
+            onDismissRequest = { if (!isDownloading) availableUpdate = null },
             icon = { Icon(Icons.Outlined.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Update Available — v${remote.versionName}") },
             text = {
@@ -444,22 +484,124 @@ private fun DesktopRoot(
                     if (remote.releaseNotes.isNotBlank()) {
                         Text(remote.releaseNotes, style = MaterialTheme.typography.bodySmall)
                     }
+                    if (isDownloading) {
+                        val frac = progress?.fraction
+                        if (frac != null) {
+                            LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                            Text(
+                                "${DesktopFileHelper.formatFileSize(progress!!.downloadedBytes)} / ${DesktopFileHelper.formatFileSize(progress!!.totalBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            progress?.let {
+                                Text(
+                                    "Downloaded ${DesktopFileHelper.formatFileSize(it.downloadedBytes)}…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                    downloadError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    availableUpdate = null
-                    runCatching {
-                        if (Desktop.isDesktopSupported()) Desktop.getDesktop().browse(URI(GITHUB_RELEASES_URL))
+                when {
+                    downloadedFile != null -> {
+                        Button(onClick = {
+                            DesktopOtaUpdater.launchInstaller(downloadedFile!!).onSuccess {
+                                availableUpdate = null
+                            }.onFailure { e ->
+                                downloadError = e.message ?: "Failed to launch installer."
+                            }
+                        }) {
+                            Text("Install Now")
+                        }
                     }
-                }) {
-                    Text("Download Installer")
+                    installer != null -> {
+                        Button(
+                            enabled = !isDownloading,
+                            onClick = {
+                                scope.launch {
+                                    isDownloading = true
+                                    downloadError = null
+                                    try {
+                                        val file = DesktopOtaUpdater.downloadInstaller(installer.first, installer.second) { p ->
+                                            progress = p
+                                        }
+                                        downloadedFile = file
+                                        DesktopOtaUpdater.launchInstaller(file).onSuccess {
+                                            availableUpdate = null
+                                        }.onFailure { e ->
+                                            downloadError = e.message ?: "Downloaded, but failed to launch installer."
+                                        }
+                                    } catch (e: Exception) {
+                                        downloadError = e.message ?: "Download failed."
+                                    } finally {
+                                        isDownloading = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(if (isDownloading) "Downloading…" else "Download & Install")
+                        }
+                    }
+                    else -> {
+                        Button(onClick = {
+                            availableUpdate = null
+                            openReleasesInBrowser()
+                        }) {
+                            Text("Download Installer")
+                        }
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { availableUpdate = null }) { Text("Later") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (installer != null) {
+                        TextButton(
+                            enabled = !isDownloading,
+                            onClick = {
+                                availableUpdate = null
+                                openReleasesInBrowser()
+                            },
+                        ) {
+                            Text("GitHub Releases")
+                        }
+                    }
+                    TextButton(
+                        enabled = !isDownloading,
+                        onClick = { availableUpdate = null },
+                    ) {
+                        Text("Later")
+                    }
+                }
             },
         )
+    }
+}
+
+private fun selectDesktopInstaller(remote: RemoteVersionInfo): Pair<String, String>? {
+    val os = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
+    return when {
+        os.contains("win") -> {
+            val url = remote.windowsMsiUrl?.takeIf { it.isNotBlank() }
+                ?: remote.windowsExeUrl?.takeIf { it.isNotBlank() }
+                ?: return null
+            val name = if (url.endsWith(".exe", ignoreCase = true)) {
+                "ArifsDocViewer-windows.exe"
+            } else {
+                "ArifsDocViewer-windows.msi"
+            }
+            url to name
+        }
+        os.contains("mac") -> {
+            val url = remote.macDmgUrl?.takeIf { it.isNotBlank() } ?: return null
+            url to "ArifsDocViewer-macos.dmg"
+        }
+        else -> null
     }
 }
 

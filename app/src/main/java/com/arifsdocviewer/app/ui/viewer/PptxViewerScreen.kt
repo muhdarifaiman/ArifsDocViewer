@@ -1,6 +1,5 @@
 package com.arifsdocviewer.app.ui.viewer
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -121,6 +120,15 @@ fun PptxViewerScreen(
         isLoading = true
         errorMessage = null
         isPermissionError = false
+        originalBytes = null
+        slides = emptyList()
+        isEditMode = false
+        showNotes = false
+        hasUnsavedChanges = false
+        showUnsavedDialog = false
+        searchVisible = false
+        searchQuery = ""
+        matchCursor = 0
         try {
             val bytes = SafFileHelper.readBytes(context, uri)
             val parsed = withContext(Dispatchers.Default) { PptxEngine.parse(bytes) }
@@ -379,6 +387,10 @@ fun PptxViewerScreen(
                         }
                     }
 
+                    LaunchedEffect(matchingSlides) {
+                        matchCursor = if (matchingSlides.isEmpty()) 0 else matchCursor.coerceIn(0, matchingSlides.lastIndex)
+                    }
+
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (searchVisible) {
                             Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -407,17 +419,20 @@ fun PptxViewerScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     if (matchingSlides.isNotEmpty()) {
+                                        val safeCursor = matchCursor.coerceIn(0, matchingSlides.lastIndex)
                                         Spacer(Modifier.width(6.dp))
-                                        Text("${matchCursor + 1}/${matchingSlides.size}", style = MaterialTheme.typography.labelMedium)
+                                        Text("${safeCursor + 1}/${matchingSlides.size}", style = MaterialTheme.typography.labelMedium)
                                         IconButton(onClick = {
-                                            matchCursor = (matchCursor - 1).mod(matchingSlides.size)
-                                            scope.launch { pagerState.animateScrollToPage(matchingSlides[matchCursor]) }
+                                            val next = (safeCursor - 1).mod(matchingSlides.size)
+                                            matchCursor = next
+                                            scope.launch { pagerState.animateScrollToPage(matchingSlides[next]) }
                                         }) {
                                             Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous match")
                                         }
                                         IconButton(onClick = {
-                                            matchCursor = (matchCursor + 1) % matchingSlides.size
-                                            scope.launch { pagerState.animateScrollToPage(matchingSlides[matchCursor]) }
+                                            val next = (safeCursor + 1) % matchingSlides.size
+                                            matchCursor = next
+                                            scope.launch { pagerState.animateScrollToPage(matchingSlides[next]) }
                                         }) {
                                             Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next match")
                                         }
@@ -427,6 +442,7 @@ fun PptxViewerScreen(
                         }
                         HorizontalPager(
                             state = pagerState,
+                            key = { slides[it].slideId },
                             contentPadding = PaddingValues(16.dp),
                             pageSpacing = 12.dp,
                             modifier = Modifier.weight(1f),
@@ -489,9 +505,9 @@ fun PptxViewerScreen(
                                         }
                                     }
 
-                                    slide.images.forEach { imgBytes ->
-                                        val bmp = remember(imgBytes) {
-                                            BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
+                                    slide.images.forEachIndexed { imgIdx, imgBytes ->
+                                        val bmp = remember(slide.slideId, imgIdx, imgBytes.size) {
+                                            SafFileHelper.decodeUprightBitmap(imgBytes, maxDim = 1800)
                                         }
                                         if (bmp != null) {
                                             Image(
@@ -610,7 +626,7 @@ fun PptxViewerScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            itemsIndexed(slides) { idx, slide ->
+                            itemsIndexed(slides, key = { _, s -> s.slideId }) { idx, slide ->
                                 val selected = idx == currentIdx
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),

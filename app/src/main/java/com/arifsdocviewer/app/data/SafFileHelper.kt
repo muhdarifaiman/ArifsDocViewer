@@ -97,8 +97,13 @@ object SafFileHelper {
     fun isPermissionDeniedError(throwable: Throwable): Boolean {
         var cur: Throwable? = throwable
         while (cur != null) {
-            if (cur is SecurityException) return true
-            if (cur.message?.contains("Permission Denial", ignoreCase = true) == true) return true
+            val msg = cur.message.orEmpty()
+            if (msg.contains("Permission Denial", ignoreCase = true)) return true
+            if (cur is SecurityException) {
+                val isPdfPasswordError = msg.contains("password", ignoreCase = true) ||
+                    cur.stackTrace.any { it.className.startsWith("android.graphics.pdf.PdfRenderer") }
+                if (!isPdfPasswordError) return true
+            }
             cur = cur.cause
         }
         return false
@@ -297,7 +302,12 @@ object SafFileHelper {
             val cleanName = fileName.substringBeforeLast('.')
             val created = dir.createFile(mimeType, cleanName) ?: return@runCatching null
             val written = writeBytes(context, created.uri, bytes)
-            if (written) created.uri else null
+            if (written) {
+                created.uri
+            } else {
+                runCatching { created.delete() }
+                null
+            }
         }.getOrNull()
     }
 
@@ -532,12 +542,17 @@ object SafFileHelper {
         }
     }
 
+    fun sanitizeFileName(rawName: String): String {
+        val cleaned = rawName.trim().replace(Regex("[/\\\\\\u0000]"), "_")
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") "" else cleaned
+    }
+
     /**
-     * Renames a document on device storage (supports file:// and SAF content://).
+     * Renames a document on device storage (supports file://, SAF content://, and direct-file fallback).
      * Returns the updated Uri on success, or null if read-only / unsupported.
      */
     suspend fun renameFile(context: Context, uri: Uri, newName: String): Uri? = withContext(Dispatchers.IO) {
-        val cleanName = newName.trim().replace('/', '_').replace('\\', '_')
+        val cleanName = sanitizeFileName(newName)
         if (cleanName.isBlank()) return@withContext null
         runCatching {
             if (uri.scheme == "file") {
@@ -554,9 +569,11 @@ object SafFileHelper {
                 }.getOrNull()
                 if (renamed != null) return@runCatching renamed
             }
-            val docFile = androidx.documentfile.provider.DocumentFile.fromSingleUri(context, uri)
-            if (docFile != null && docFile.renameTo(cleanName)) {
-                return@runCatching docFile.uri
+            resolveAccessibleFallbackFile(uri)?.let { src ->
+                val parent = src.parentFile ?: return@let null
+                val dest = File(parent, cleanName)
+                if (dest.exists()) return@let null
+                if (src.renameTo(dest)) return@runCatching Uri.fromFile(dest)
             }
             null
         }.getOrNull()

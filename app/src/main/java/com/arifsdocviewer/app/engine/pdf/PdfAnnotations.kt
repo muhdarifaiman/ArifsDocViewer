@@ -321,7 +321,9 @@ object PdfAnnotationEngine {
         val boxH = lines.size * lineHeight + padding * 2
 
         val leftX = (note.xNorm * pageW).coerceIn(4f, (pageW - boxW - 4f).coerceAtLeast(4f))
-        val topY = ((1f - note.yNorm) * pageH).coerceIn(boxH + 4f, pageH - 4f)
+        val maxTopY = (pageH - 4f).coerceAtLeast(4f)
+        val minTopY = (boxH + 4f).coerceAtMost(maxTopY)
+        val topY = ((1f - note.yNorm) * pageH).coerceIn(minTopY, maxTopY)
         val bottomY = (topY - boxH).coerceAtLeast(4f)
 
         cs.saveGraphicsState()

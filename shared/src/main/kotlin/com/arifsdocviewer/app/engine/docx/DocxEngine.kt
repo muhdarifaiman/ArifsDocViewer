@@ -73,7 +73,7 @@ object DocxEngine {
                         .mapNotNull { ZipXmlUtils.attrByLocalName(it, "embed") }
                     for (relId in blipIds) {
                         val target = relsMap[relId] ?: continue
-                        val mediaPath = if (target.startsWith("word/")) target else "word/${target.removePrefix("/")}"
+                        val mediaPath = ZipXmlUtils.resolveOoxmlPath("word/", target)
                         val imgBytes = entries[mediaPath]
                         if (imgBytes != null) {
                             blocks.add(
@@ -155,7 +155,13 @@ object DocxEngine {
             val blip = ZipXmlUtils.descendantsByLocalName(child, "blip").firstOrNull()
             val relId = blip?.let { ZipXmlUtils.attrByLocalName(it, "embed") }
             if (relId != null && relId !in existingImageParagraphs) {
-                existingImageParagraphs[relId] = child.cloneNode(true) as Element
+                val cloned = child.cloneNode(true) as Element
+                for (r in ZipXmlUtils.childElements(cloned, "r")) {
+                    if (ZipXmlUtils.descendantsByLocalName(r, "blip").isEmpty()) {
+                        cloned.removeChild(r)
+                    }
+                }
+                existingImageParagraphs[relId] = cloned
             }
         }
 
@@ -191,11 +197,23 @@ object DocxEngine {
 
     private fun buildParagraphElement(doc: Document, paragraph: DocxBlock.Paragraph): Element {
         val p = doc.createElementNS(W_NS, "w:p")
-        if (paragraph.headingLevel in 1..3) {
+        if (paragraph.headingLevel in 1..3 || paragraph.isListItem) {
             val pPr = doc.createElementNS(W_NS, "w:pPr")
-            val pStyle = doc.createElementNS(W_NS, "w:pStyle")
-            pStyle.setAttributeNS(W_NS, "w:val", "Heading${paragraph.headingLevel}")
-            pPr.appendChild(pStyle)
+            if (paragraph.headingLevel in 1..3) {
+                val pStyle = doc.createElementNS(W_NS, "w:pStyle")
+                pStyle.setAttributeNS(W_NS, "w:val", "Heading${paragraph.headingLevel}")
+                pPr.appendChild(pStyle)
+            }
+            if (paragraph.isListItem) {
+                val numPr = doc.createElementNS(W_NS, "w:numPr")
+                val ilvl = doc.createElementNS(W_NS, "w:ilvl")
+                ilvl.setAttributeNS(W_NS, "w:val", "0")
+                val numId = doc.createElementNS(W_NS, "w:numId")
+                numId.setAttributeNS(W_NS, "w:val", "1")
+                numPr.appendChild(ilvl)
+                numPr.appendChild(numId)
+                pPr.appendChild(numPr)
+            }
             p.appendChild(pPr)
         }
         val lines = paragraph.text.split("\n")

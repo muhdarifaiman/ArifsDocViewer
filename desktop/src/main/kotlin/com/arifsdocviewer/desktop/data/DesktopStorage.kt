@@ -7,6 +7,8 @@ import com.arifsdocviewer.app.data.RecentDocument
 import com.arifsdocviewer.app.engine.pdf.CompressionLevel
 import com.arifsdocviewer.app.engine.pdf.ImageMarginOption
 import com.arifsdocviewer.app.engine.pdf.PageSizeOption
+import com.arifsdocviewer.app.update.AppUpdaterCore
+import com.arifsdocviewer.app.update.DownloadProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,12 +19,14 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 import java.io.FilenameFilter
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 import java.util.Properties
 import javax.swing.JFileChooser
-import javax.swing.SwingUtilities
+import javax.swing.UIManager
+import javax.swing.filechooser.FileNameExtensionFilter
 
 enum class DesktopAppearanceMode(val label: String) {
     SYSTEM("System"),
@@ -326,12 +330,31 @@ object DesktopFileHelper {
         results
     }
 
+    private fun isWindows(): Boolean =
+        System.getProperty("os.name").orEmpty().lowercase(Locale.US).contains("win")
+
+    private fun ensureSystemLookAndFeel() {
+        runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
+    }
+
     suspend fun pickOpenFile(
         title: String = "Open Document",
         allowedExtensions: Set<String> = setOf("pdf", "docx", "xlsx", "csv", "pptx"),
     ): File? = withContext(Dispatchers.Main) {
-        var chosen: File? = null
-        SwingUtilities.invokeAndWait {
+        if (isWindows()) {
+            ensureSystemLookAndFeel()
+            val chooser = JFileChooser().apply {
+                dialogTitle = title
+                fileSelectionMode = JFileChooser.FILES_ONLY
+                if (allowedExtensions.isNotEmpty()) {
+                    val label = allowedExtensions.joinToString(", ") { "*.$it" }
+                    fileFilter = FileNameExtensionFilter("Supported Files ($label)", *allowedExtensions.toTypedArray())
+                }
+            }
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                chooser.selectedFile
+            } else null
+        } else {
             val dialog = FileDialog(null as Frame?, title, FileDialog.LOAD).apply {
                 filenameFilter = FilenameFilter { _, name ->
                     val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
@@ -339,20 +362,33 @@ object DesktopFileHelper {
                 }
                 isVisible = true
             }
-            if (dialog.file != null && dialog.directory != null) {
-                chosen = File(dialog.directory, dialog.file)
-            }
+            val chosen = if (dialog.file != null && dialog.directory != null) {
+                File(dialog.directory, dialog.file)
+            } else null
             dialog.dispose()
+            chosen
         }
-        chosen
     }
 
     suspend fun pickOpenMultipleFiles(
         title: String = "Select Files",
         allowedExtensions: Set<String>,
     ): List<File> = withContext(Dispatchers.Main) {
-        var chosen = emptyList<File>()
-        SwingUtilities.invokeAndWait {
+        if (isWindows()) {
+            ensureSystemLookAndFeel()
+            val chooser = JFileChooser().apply {
+                dialogTitle = title
+                fileSelectionMode = JFileChooser.FILES_ONLY
+                isMultiSelectionEnabled = true
+                if (allowedExtensions.isNotEmpty()) {
+                    val label = allowedExtensions.joinToString(", ") { "*.$it" }
+                    fileFilter = FileNameExtensionFilter("Supported Files ($label)", *allowedExtensions.toTypedArray())
+                }
+            }
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                chooser.selectedFiles?.toList().orEmpty()
+            } else emptyList()
+        } else {
             val dialog = FileDialog(null as Frame?, title, FileDialog.LOAD).apply {
                 isMultipleMode = true
                 filenameFilter = FilenameFilter { _, name ->
@@ -361,43 +397,37 @@ object DesktopFileHelper {
                 }
                 isVisible = true
             }
-            chosen = dialog.files?.toList().orEmpty()
+            val chosen = dialog.files?.toList().orEmpty()
             dialog.dispose()
+            chosen
         }
-        chosen
     }
 
     suspend fun pickSaveFile(
         defaultName: String,
         title: String = "Save As",
     ): File? = withContext(Dispatchers.Main) {
-        var chosen: File? = null
-        SwingUtilities.invokeAndWait {
-            val dialog = FileDialog(null as Frame?, title, FileDialog.SAVE).apply {
-                file = defaultName
-                isVisible = true
-            }
-            if (dialog.file != null && dialog.directory != null) {
-                chosen = File(dialog.directory, dialog.file)
-            }
-            dialog.dispose()
+        val dialog = FileDialog(null as Frame?, title, FileDialog.SAVE).apply {
+            file = defaultName
+            isVisible = true
         }
+        val chosen = if (dialog.file != null && dialog.directory != null) {
+            File(dialog.directory, dialog.file)
+        } else null
+        dialog.dispose()
         chosen
     }
 
     suspend fun pickFolder(title: String = "Choose Folder"): File? = withContext(Dispatchers.Main) {
-        var chosen: File? = null
-        SwingUtilities.invokeAndWait {
-            val chooser = JFileChooser().apply {
-                dialogTitle = title
-                fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-                isAcceptAllFileFilterUsed = false
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                chosen = chooser.selectedFile
-            }
+        ensureSystemLookAndFeel()
+        val chooser = JFileChooser().apply {
+            dialogTitle = title
+            fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+            isAcceptAllFileFilterUsed = false
         }
-        chosen
+        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+            chooser.selectedFile
+        } else null
     }
 
     fun openInOsExplorer(file: File) {
@@ -415,6 +445,82 @@ object DesktopFileHelper {
             bytes < 1024 -> "$bytes B"
             bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
             else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        }
+    }
+}
+
+object DesktopOtaUpdater {
+
+    suspend fun downloadInstaller(
+        url: String,
+        fileName: String,
+        onProgress: (DownloadProgress) -> Unit,
+    ): File = withContext(Dispatchers.IO) {
+        val updatesDir = File(DesktopAppDirs.dataDir(), "updates").apply { mkdirs() }
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val destFile = File(updatesDir, safeName)
+        val partFile = File(updatesDir, "$safeName.part")
+        if (partFile.exists()) partFile.delete()
+
+        val conn = AppUpdaterCore.openConnectionFollowingRedirects(url)
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IOException("Download failed with HTTP $code.")
+            }
+            val totalBytes = conn.contentLengthLong
+            var downloaded = 0L
+            onProgress(DownloadProgress(0L, totalBytes))
+
+            conn.inputStream.use { input ->
+                partFile.outputStream().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        onProgress(DownloadProgress(downloaded, totalBytes))
+                    }
+                    output.flush()
+                }
+            }
+        } catch (e: Exception) {
+            partFile.delete()
+            throw e
+        } finally {
+            conn.disconnect()
+        }
+
+        if (destFile.exists()) destFile.delete()
+        if (!partFile.renameTo(destFile)) {
+            partFile.copyTo(destFile, overwrite = true)
+            partFile.delete()
+        }
+        destFile
+    }
+
+    fun launchInstaller(file: File): Result<Unit> = runCatching {
+        if (!file.exists()) error("Installer file not found: ${file.absolutePath}")
+        val os = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
+        when {
+            os.contains("win") -> {
+                if (file.extension.equals("msi", ignoreCase = true)) {
+                    ProcessBuilder("msiexec", "/i", file.absolutePath).start()
+                } else {
+                    ProcessBuilder(file.absolutePath).start()
+                }
+            }
+            os.contains("mac") -> {
+                ProcessBuilder("open", file.absolutePath).start()
+            }
+            else -> {
+                if (Desktop.isDesktopSupported()) {
+                    Desktop.getDesktop().open(file)
+                } else {
+                    error("Opening installers is not supported on this OS.")
+                }
+            }
         }
     }
 }

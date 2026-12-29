@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -107,6 +108,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -116,12 +118,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -134,6 +139,7 @@ import com.arifsdocviewer.app.engine.pdf.PdfAnnotation
 import com.arifsdocviewer.app.engine.pdf.PdfAnnotationUtils
 import com.arifsdocviewer.app.engine.pdf.PdfFontFamily
 import com.arifsdocviewer.app.engine.pdf.PdfShapeType
+import com.arifsdocviewer.app.engine.pdf.PdfTextAlignment
 import com.arifsdocviewer.app.engine.pptx.PptxEngine
 import com.arifsdocviewer.app.engine.pptx.PptxPresentation
 import com.arifsdocviewer.app.engine.pptx.SlideData
@@ -150,6 +156,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.geom.AffineTransform
+import java.awt.image.AffineTransformOp
+import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.File
 import javax.imageio.ImageIO
@@ -168,6 +177,93 @@ private val DesktopAnnotColors = listOf(
     0xFFF59E0B.toInt(),
 )
 
+private fun rotateImageBitmap(bitmap: ImageBitmap, degrees: Int): ImageBitmap {
+    val norm = degrees.mod(360)
+    if (norm == 0) return bitmap
+    val src = bitmap.toAwtImage()
+    val w = src.width
+    val h = src.height
+    val (dstW, dstH) = if (norm == 90 || norm == 270) h to w else w to h
+    val tx = AffineTransform().apply {
+        when (norm) {
+            90 -> {
+                translate(dstW.toDouble(), 0.0)
+                rotate(Math.PI / 2.0)
+            }
+            180 -> {
+                translate(dstW.toDouble(), dstH.toDouble())
+                rotate(Math.PI)
+            }
+            270 -> {
+                translate(0.0, dstH.toDouble())
+                rotate(-Math.PI / 2.0)
+            }
+        }
+    }
+    val dst = BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_ARGB)
+    val op = AffineTransformOp(tx, AffineTransformOp.TYPE_BILINEAR)
+    op.filter(src, dst)
+    return dst.toComposeImageBitmap()
+}
+
+private fun rotateAnnotations90CwForPage(
+    annotations: List<PdfAnnotation>,
+    targetPageIndex: Int,
+): List<PdfAnnotation> = annotations.map { ann ->
+    if (ann.pageIndex != targetPageIndex) return@map ann
+    when (ann) {
+        is PdfAnnotation.InkStroke -> ann.copy(
+            points = ann.points.map { (x, y) -> (1f - y).coerceIn(0f, 1f) to x.coerceIn(0f, 1f) },
+        )
+        is PdfAnnotation.ShapeItem -> ann.copy(
+            startXNorm = (1f - ann.startYNorm).coerceIn(0f, 1f),
+            startYNorm = ann.startXNorm.coerceIn(0f, 1f),
+            endXNorm = (1f - ann.endYNorm).coerceIn(0f, 1f),
+            endYNorm = ann.endXNorm.coerceIn(0f, 1f),
+        )
+        is PdfAnnotation.TextNote -> ann.copy(
+            xNorm = (1f - ann.yNorm).coerceIn(0f, 0.92f),
+            yNorm = ann.xNorm.coerceIn(0f, 0.92f),
+        )
+        is PdfAnnotation.SignatureStamp -> ann.copy(
+            xNorm = (1f - ann.yNorm - ann.heightNorm).coerceIn(0f, 1f),
+            yNorm = ann.xNorm.coerceIn(0f, 1f),
+            widthNorm = ann.heightNorm,
+            heightNorm = ann.widthNorm,
+            strokes = ann.strokes.map { st -> st.map { (sx, sy) -> (1f - sy).coerceIn(0f, 1f) to sx.coerceIn(0f, 1f) } },
+        )
+        is PdfAnnotation.ImageStamp -> ann.copy(
+            xNorm = (1f - ann.yNorm - ann.heightNorm).coerceIn(0f, 1f),
+            yNorm = ann.xNorm.coerceIn(0f, 1f),
+            widthNorm = ann.heightNorm,
+            heightNorm = ann.widthNorm,
+        )
+    }
+}
+
+@Composable
+private fun DesktopUnsavedChangesDialog(
+    fileName: String,
+    onSaveAndClose: () -> Unit,
+    onDiscard: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Unsaved Changes") },
+        text = { Text("You have unsaved changes in $fileName. Save before closing?") },
+        confirmButton = {
+            Button(onClick = onSaveAndClose) { Text("Save & Close") }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDiscard) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DesktopPdfViewerScreen(
@@ -182,6 +278,7 @@ fun DesktopPdfViewerScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
+    var activeFile by remember(file.absolutePath) { mutableStateOf(file) }
     var currentBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pages by remember { mutableStateOf<List<ImageBitmap>>(emptyList()) }
     var pageOps by remember { mutableStateOf<List<PageOperation>>(emptyList()) }
@@ -204,6 +301,7 @@ fun DesktopPdfViewerScreen(
     var pendingTextTarget by remember { mutableStateOf<Triple<Int, Float, Float>?>(null) }
     var textInput by remember { mutableStateOf("") }
     var showSigDialog by remember { mutableStateOf(false) }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
 
     var searchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -212,6 +310,7 @@ fun DesktopPdfViewerScreen(
 
     val listState = rememberLazyListState()
     var currentPage by remember { mutableIntStateOf(initialPageIndex.coerceAtLeast(0)) }
+    var skipNextScrollSync by remember { mutableStateOf(false) }
 
     val hasUnsaved = annotations.isNotEmpty() || hasPageEdits
 
@@ -246,6 +345,24 @@ fun DesktopPdfViewerScreen(
     }
 
     LaunchedEffect(file.absolutePath) {
+        activeFile = file
+        isLoading = true
+        errorMsg = null
+        currentBytes = null
+        pages = emptyList()
+        pageOps = emptyList()
+        annotations = emptyList()
+        undoStack = emptyList()
+        redoStack = emptyList()
+        hasPageEdits = false
+        pendingTextTarget = null
+        showSigDialog = false
+        showUnsavedDialog = false
+        searchQuery = ""
+        searchVisible = false
+        matchingPages = emptyList()
+        matchCursor = 0
+        mode = DesktopPdfMode.READ
         try {
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
             loadPdf(bytes, initialPageIndex)
@@ -255,15 +372,23 @@ fun DesktopPdfViewerScreen(
         }
     }
 
+    LaunchedEffect(layout) {
+        if (layout == DesktopPdfViewLayout.SCROLL && pageOps.isNotEmpty()) {
+            skipNextScrollSync = true
+            listState.scrollToItem(currentPage.coerceIn(0, pageOps.lastIndex))
+            skipNextScrollSync = false
+        }
+    }
+
     LaunchedEffect(listState.firstVisibleItemIndex, layout, isLoading) {
-        if (!isLoading && layout == DesktopPdfViewLayout.SCROLL && pageOps.isNotEmpty()) {
+        if (!skipNextScrollSync && !isLoading && layout == DesktopPdfViewLayout.SCROLL && pageOps.isNotEmpty()) {
             val p = listState.firstVisibleItemIndex.coerceIn(0, pageOps.lastIndex)
             currentPage = p
             onPageChanged(p)
         }
     }
 
-    LaunchedEffect(searchQuery, currentBytes) {
+    LaunchedEffect(searchQuery, currentBytes, pageOps) {
         val bytes = currentBytes
         if (searchQuery.isBlank() || bytes == null) {
             matchingPages = emptyList()
@@ -271,9 +396,11 @@ fun DesktopPdfViewerScreen(
             return@LaunchedEffect
         }
         delay(250L)
-        val found = runCatching {
+        val rawFound = runCatching {
             withContext(Dispatchers.Default) { DesktopPdfEngine.searchTextInPdf(bytes, searchQuery) }
         }.getOrDefault(emptyList())
+        val rawSet = rawFound.toSet()
+        val found = pageOps.mapIndexedNotNull { idx, op -> if (op.originalIndex in rawSet) idx else null }
         matchingPages = found
         matchCursor = 0
         if (found.isNotEmpty()) {
@@ -290,19 +417,28 @@ fun DesktopPdfViewerScreen(
         return bytes
     }
 
-    fun saveToFile(targetFile: File) {
+    fun saveToFile(targetFile: File, navigateAfter: Boolean = false) {
         scope.launch {
-            val out = runCatching { withContext(Dispatchers.Default) { buildFinalPdf() } }.getOrNull() ?: return@launch
-            val ok = runCatching {
+            val buildResult = runCatching { withContext(Dispatchers.Default) { buildFinalPdf() } }
+            val out = buildResult.getOrNull()
+            if (out == null) {
+                snackbar.showSnackbar(buildResult.exceptionOrNull()?.message ?: "Failed to prepare PDF for saving")
+                return@launch
+            }
+            val writeResult = runCatching {
                 withContext(Dispatchers.IO) { targetFile.writeBytes(out) }
-                true
-            }.getOrDefault(false)
-            if (ok) {
+            }
+            if (writeResult.isSuccess) {
+                activeFile = targetFile
                 onDocumentSaved(targetFile)
-                loadPdf(out, currentPage)
-                snackbar.showSnackbar("Saved to ${targetFile.name}")
+                if (navigateAfter) {
+                    onNavigateBack()
+                } else {
+                    loadPdf(out, currentPage)
+                    snackbar.showSnackbar("Saved to ${targetFile.name}")
+                }
             } else {
-                snackbar.showSnackbar("Failed to save ${targetFile.name}")
+                snackbar.showSnackbar(writeResult.exceptionOrNull()?.message ?: "Failed to save ${targetFile.name}")
             }
         }
     }
@@ -313,7 +449,7 @@ fun DesktopPdfViewerScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (pageOps.isNotEmpty()) {
                             Text(
                                 "Page ${currentPage + 1} of ${pageOps.size} • ${(zoom * 100).toInt()}%",
@@ -324,7 +460,9 @@ fun DesktopPdfViewerScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(onClick = {
+                        if (hasUnsaved) showUnsavedDialog = true else onNavigateBack()
+                    }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -385,13 +523,13 @@ fun DesktopPdfViewerScreen(
                     }
 
                     if (hasUnsaved) {
-                        IconButton(onClick = { saveToFile(file) }) {
+                        IconButton(onClick = { saveToFile(activeFile) }) {
                             Icon(Icons.Outlined.Save, contentDescription = "Save", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                     IconButton(onClick = {
                         scope.launch {
-                            val dest = DesktopFileHelper.pickSaveFile("edited_${file.name}", "Save PDF As")
+                            val dest = DesktopFileHelper.pickSaveFile("edited_${activeFile.name}", "Save PDF As")
                             if (dest != null) saveToFile(dest)
                         }
                     }) {
@@ -422,10 +560,15 @@ fun DesktopPdfViewerScreen(
                                         "Choose Image Stamp",
                                         setOf("png", "jpg", "jpeg", "webp"),
                                     ) ?: return@launch
-                                    val bytes = runCatching { imgFile.readBytes() }.getOrNull() ?: return@launch
+                                    val bytes = runCatching { withContext(Dispatchers.IO) { imgFile.readBytes() } }.getOrNull()
+                                    if (bytes == null) {
+                                        snackbar.showSnackbar("Failed to read ${imgFile.name}")
+                                        return@launch
+                                    }
+                                    val safePage = currentPage.coerceIn(0, (pageOps.size - 1).coerceAtLeast(0))
                                     commitAnnotations(
                                         annotations + PdfAnnotation.ImageStamp(
-                                            pageIndex = currentPage,
+                                            pageIndex = safePage,
                                             xNorm = 0.30f,
                                             yNorm = 0.35f,
                                             widthNorm = 0.34f,
@@ -553,7 +696,10 @@ fun DesktopPdfViewerScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             itemsIndexed(pageOps) { idx, op ->
-                                val bmp = pages.getOrNull(op.originalIndex)
+                                val rawBmp = pages.getOrNull(op.originalIndex)
+                                val bmp = rawBmp?.let {
+                                    remember(it, op.extraRotationDegrees) { rotateImageBitmap(it, op.extraRotationDegrees) }
+                                }
                                 Card {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -578,6 +724,8 @@ fun DesktopPdfViewerScreen(
                                                         add(idx - 1, item)
                                                     }
                                                     annotations = PdfAnnotationUtils.remapAnnotationsForPageOps(old, next, annotations)
+                                                    undoStack = emptyList()
+                                                    redoStack = emptyList()
                                                     pageOps = next
                                                     hasPageEdits = true
                                                 },
@@ -588,6 +736,9 @@ fun DesktopPdfViewerScreen(
                                                 pageOps = pageOps.mapIndexed { i, item ->
                                                     if (i == idx) item.copy(extraRotationDegrees = (item.extraRotationDegrees + 90) % 360) else item
                                                 }
+                                                annotations = rotateAnnotations90CwForPage(annotations, idx)
+                                                undoStack = emptyList()
+                                                redoStack = emptyList()
                                                 hasPageEdits = true
                                             }) {
                                                 Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = "Rotate")
@@ -601,6 +752,8 @@ fun DesktopPdfViewerScreen(
                                                         add(idx + 1, item)
                                                     }
                                                     annotations = PdfAnnotationUtils.remapAnnotationsForPageOps(old, next, annotations)
+                                                    undoStack = emptyList()
+                                                    redoStack = emptyList()
                                                     pageOps = next
                                                     hasPageEdits = true
                                                 },
@@ -613,7 +766,10 @@ fun DesktopPdfViewerScreen(
                                                     val old = pageOps
                                                     val next = old.toMutableList().apply { removeAt(idx) }
                                                     annotations = PdfAnnotationUtils.remapAnnotationsForPageOps(old, next, annotations)
+                                                    undoStack = emptyList()
+                                                    redoStack = emptyList()
                                                     pageOps = next
+                                                    currentPage = currentPage.coerceIn(0, next.lastIndex)
                                                     hasPageEdits = true
                                                 },
                                             ) {
@@ -634,7 +790,10 @@ fun DesktopPdfViewerScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             itemsIndexed(pageOps) { idx, op ->
-                                val bmp = pages.getOrNull(op.originalIndex)
+                                val rawBmp = pages.getOrNull(op.originalIndex)
+                                val bmp = rawBmp?.let {
+                                    remember(it, op.extraRotationDegrees) { rotateImageBitmap(it, op.extraRotationDegrees) }
+                                }
                                 Card(
                                     modifier = Modifier
                                         .border(
@@ -645,7 +804,6 @@ fun DesktopPdfViewerScreen(
                                         .clickable {
                                             currentPage = idx
                                             layout = DesktopPdfViewLayout.SCROLL
-                                            scope.launch { listState.scrollToItem(idx) }
                                         },
                                 ) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(8.dp)) {
@@ -675,7 +833,10 @@ fun DesktopPdfViewerScreen(
                                     .padding(16.dp),
                             ) {
                                 val op = pageOps.getOrNull(currentPage)
-                                val bmp = op?.let { pages.getOrNull(it.originalIndex) }
+                                val rawBmp = op?.let { pages.getOrNull(it.originalIndex) }
+                                val bmp = if (op != null && rawBmp != null) {
+                                    remember(rawBmp, op.extraRotationDegrees) { rotateImageBitmap(rawBmp, op.extraRotationDegrees) }
+                                } else null
                                 if (bmp != null) {
                                     DesktopPdfPageCard(
                                         bitmap = bmp,
@@ -735,7 +896,10 @@ fun DesktopPdfViewerScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     itemsIndexed(pageOps) { idx, op ->
-                                        val bmp = pages.getOrNull(op.originalIndex)
+                                        val rawBmp = pages.getOrNull(op.originalIndex)
+                                        val bmp = rawBmp?.let {
+                                            remember(it, op.extraRotationDegrees) { rotateImageBitmap(it, op.extraRotationDegrees) }
+                                        }
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             modifier = Modifier
@@ -771,7 +935,10 @@ fun DesktopPdfViewerScreen(
                                 .horizontalScroll(rememberScrollState()),
                         ) {
                             itemsIndexed(pageOps) { idx, op ->
-                                val bmp = pages.getOrNull(op.originalIndex)
+                                val rawBmp = pages.getOrNull(op.originalIndex)
+                                val bmp = rawBmp?.let {
+                                    remember(it, op.extraRotationDegrees) { rotateImageBitmap(it, op.extraRotationDegrees) }
+                                }
                                 if (bmp != null) {
                                     DesktopPdfPageCard(
                                         bitmap = bmp,
@@ -849,9 +1016,10 @@ fun DesktopPdfViewerScreen(
             onConfirm = { strokes ->
                 showSigDialog = false
                 if (strokes.isNotEmpty()) {
+                    val safePage = currentPage.coerceIn(0, (pageOps.size - 1).coerceAtLeast(0))
                     commitAnnotations(
                         annotations + PdfAnnotation.SignatureStamp(
-                            pageIndex = currentPage,
+                            pageIndex = safePage,
                             xNorm = 0.30f,
                             yNorm = 0.42f,
                             strokes = strokes,
@@ -860,6 +1028,21 @@ fun DesktopPdfViewerScreen(
                     )
                 }
             },
+        )
+    }
+
+    if (showUnsavedDialog) {
+        DesktopUnsavedChangesDialog(
+            fileName = activeFile.name,
+            onSaveAndClose = {
+                showUnsavedDialog = false
+                saveToFile(activeFile, navigateAfter = true)
+            },
+            onDiscard = {
+                showUnsavedDialog = false
+                onNavigateBack()
+            },
+            onDismiss = { showUnsavedDialog = false },
         )
     }
 }
@@ -903,6 +1086,18 @@ private fun DesktopPdfPageCard(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
+                    .pointerInput(isAnnotating, activeTool, pageIndex) {
+                        if (!isAnnotating) return@pointerInput
+                        detectTapGestures { offset ->
+                            val xn = (offset.x / size.width).coerceIn(0f, 1f)
+                            val yn = (offset.y / size.height).coerceIn(0f, 1f)
+                            when (activeTool) {
+                                DesktopAnnotTool.TEXT -> onTapTextLocation(xn, yn)
+                                DesktopAnnotTool.ERASER -> onEraseAt(xn, yn)
+                                else -> Unit
+                            }
+                        }
+                    }
                     .pointerInput(isAnnotating, activeTool, activeShape, activeColor, pageIndex) {
                         if (!isAnnotating) return@pointerInput
                         detectDragGestures(
@@ -1071,21 +1266,33 @@ private fun DesktopPdfPageCard(
             pageAnnotations.forEach { ann ->
                 when (ann) {
                     is PdfAnnotation.TextNote -> {
+                        val corner = (6f * zoom).dp
+                        val pad = (6f * zoom).dp
                         Surface(
                             color = if (ann.hasBackground) Color.White.copy(alpha = 0.92f) else Color.Transparent,
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(corner),
                             modifier = Modifier
                                 .padding(start = (ann.xNorm * maxWidth.value).dp, top = (ann.yNorm * maxHeight.value).dp)
                                 .widthIn(max = (ann.widthNorm * maxWidth.value).dp)
-                                .border(0.75.dp, Color(ann.colorArgb).copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                                .padding(6.dp),
+                                .border(0.75.dp, Color(ann.colorArgb).copy(alpha = 0.5f), RoundedCornerShape(corner))
+                                .padding(pad),
                         ) {
                             Text(
                                 text = ann.text,
                                 color = Color(ann.colorArgb),
-                                fontSize = ann.fontSizePt.sp,
+                                fontSize = (ann.fontSizePt * zoom).sp,
                                 fontWeight = if (ann.isBold) FontWeight.Bold else FontWeight.Normal,
                                 fontStyle = if (ann.isItalic) FontStyle.Italic else FontStyle.Normal,
+                                fontFamily = when (ann.fontFamily) {
+                                    PdfFontFamily.SANS -> FontFamily.SansSerif
+                                    PdfFontFamily.SERIF -> FontFamily.Serif
+                                    PdfFontFamily.MONO -> FontFamily.Monospace
+                                },
+                                textAlign = when (ann.textAlignment) {
+                                    PdfTextAlignment.LEFT -> TextAlign.Start
+                                    PdfTextAlignment.CENTER -> TextAlign.Center
+                                    PdfTextAlignment.RIGHT -> TextAlign.End
+                                },
                             )
                         }
                     }
@@ -1185,6 +1392,7 @@ fun DesktopDocxViewerScreen(
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    var activeFile by remember(file.absolutePath) { mutableStateOf(file) }
     var originalBytes by remember { mutableStateOf<ByteArray?>(null) }
     var blocks by remember { mutableStateOf<List<DocxBlock>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
@@ -1194,8 +1402,20 @@ fun DesktopDocxViewerScreen(
     var hasUnsaved by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchVisible by remember { mutableStateOf(false) }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(file.absolutePath) {
+        activeFile = file
+        isLoading = true
+        errorMsg = null
+        originalBytes = null
+        blocks = emptyList()
+        isEditMode = false
+        selectedIdx = -1
+        hasUnsaved = false
+        searchQuery = ""
+        searchVisible = false
+        showUnsavedDialog = false
         try {
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
             val parsed = withContext(Dispatchers.Default) { DocxEngine.parse(bytes) }
@@ -1208,15 +1428,32 @@ fun DesktopDocxViewerScreen(
         }
     }
 
-    fun saveDocx(target: File) {
+    fun saveDocx(target: File, navigateAfter: Boolean = false) {
         scope.launch {
-            val orig = originalBytes ?: return@launch
-            val out = runCatching { withContext(Dispatchers.Default) { DocxEngine.save(orig, DocxDocument(blocks)) } }.getOrNull() ?: return@launch
-            withContext(Dispatchers.IO) { target.writeBytes(out) }
-            originalBytes = out
-            hasUnsaved = false
-            onDocumentSaved(target)
-            snackbar.showSnackbar("Saved ${target.name}")
+            val orig = originalBytes
+            if (orig == null) {
+                snackbar.showSnackbar("Document is not loaded yet.")
+                return@launch
+            }
+            val saveRes = runCatching {
+                val out = withContext(Dispatchers.Default) { DocxEngine.save(orig, DocxDocument(blocks)) }
+                withContext(Dispatchers.IO) { target.writeBytes(out) }
+                out
+            }
+            val out = saveRes.getOrNull()
+            if (out != null) {
+                originalBytes = out
+                activeFile = target
+                hasUnsaved = false
+                onDocumentSaved(target)
+                if (navigateAfter) {
+                    onNavigateBack()
+                } else {
+                    snackbar.showSnackbar("Saved ${target.name}")
+                }
+            } else {
+                snackbar.showSnackbar(saveRes.exceptionOrNull()?.message ?: "Failed to save ${target.name}")
+            }
         }
     }
 
@@ -1224,9 +1461,11 @@ fun DesktopDocxViewerScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(onClick = {
+                        if (hasUnsaved) showUnsavedDialog = true else onNavigateBack()
+                    }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -1238,7 +1477,7 @@ fun DesktopDocxViewerScreen(
                         Icon(if (isEditMode) Icons.Outlined.Visibility else Icons.Outlined.Edit, contentDescription = "Edit")
                     }
                     if (hasUnsaved) {
-                        IconButton(onClick = { saveDocx(file) }) {
+                        IconButton(onClick = { saveDocx(activeFile) }) {
                             Icon(Icons.Outlined.Save, contentDescription = "Save", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
@@ -1251,7 +1490,7 @@ fun DesktopDocxViewerScreen(
                                 leadingIcon = { Icon(Icons.Outlined.SaveAs, null) },
                                 onClick = {
                                     menu = false
-                                    scope.launch { DesktopFileHelper.pickSaveFile("edited_${file.name}")?.let(::saveDocx) }
+                                    scope.launch { DesktopFileHelper.pickSaveFile("edited_${activeFile.name}")?.let { saveDocx(it) } }
                                 },
                             )
                             DropdownMenuItem(
@@ -1260,11 +1499,17 @@ fun DesktopDocxViewerScreen(
                                 onClick = {
                                     menu = false
                                     scope.launch {
-                                        val dest = DesktopFileHelper.pickSaveFile("${file.nameWithoutExtension}.pdf") ?: return@launch
-                                        val pdf = withContext(Dispatchers.Default) { DesktopPdfEngine.docxToPdf(DocxDocument(blocks)) }
-                                        withContext(Dispatchers.IO) { dest.writeBytes(pdf) }
-                                        onDocumentSaved(dest)
-                                        snackbar.showSnackbar("Exported to ${dest.name}")
+                                        val dest = DesktopFileHelper.pickSaveFile("${activeFile.nameWithoutExtension}.pdf") ?: return@launch
+                                        val exportRes = runCatching {
+                                            val pdf = withContext(Dispatchers.Default) { DesktopPdfEngine.docxToPdf(DocxDocument(blocks)) }
+                                            withContext(Dispatchers.IO) { dest.writeBytes(pdf) }
+                                        }
+                                        if (exportRes.isSuccess) {
+                                            onDocumentSaved(dest)
+                                            snackbar.showSnackbar("Exported to ${dest.name}")
+                                        } else {
+                                            snackbar.showSnackbar(exportRes.exceptionOrNull()?.message ?: "Failed to export PDF")
+                                        }
                                     }
                                 },
                             )
@@ -1344,7 +1589,9 @@ fun DesktopDocxViewerScreen(
                                                 hasUnsaved = true
                                             },
                                             textStyle = style,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onFocusChanged { if (it.isFocused) selectedIdx = idx },
                                         )
                                     } else {
                                         Text(if (block.isListItem) "•  ${block.text}" else block.text, style = style)
@@ -1356,11 +1603,22 @@ fun DesktopDocxViewerScreen(
                                     block.rows.forEachIndexed { r, row ->
                                         Row {
                                             row.forEachIndexed { c, cell ->
-                                                Box(Modifier.width(150.dp).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant).padding(8.dp)) {
+                                                val cellMatch = searchQuery.isNotBlank() && cell.contains(searchQuery, ignoreCase = true)
+                                                Box(
+                                                    Modifier
+                                                        .width(150.dp)
+                                                        .background(
+                                                            if (cellMatch) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)
+                                                            else Color.Transparent,
+                                                        )
+                                                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                                                        .padding(8.dp),
+                                                ) {
                                                     if (isEditMode) {
                                                         BasicTextField(
                                                             value = cell,
                                                             onValueChange = { v ->
+                                                                selectedIdx = idx
                                                                 val updatedRows = block.rows.mapIndexed { ri, rw ->
                                                                     if (ri != r) rw else rw.mapIndexed { ci, vl -> if (ci == c) v else vl }
                                                                 }
@@ -1369,7 +1627,9 @@ fun DesktopDocxViewerScreen(
                                                             },
                                                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                                                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                                            modifier = Modifier.fillMaxWidth(),
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .onFocusChanged { if (it.isFocused) selectedIdx = idx },
                                                         )
                                                     } else {
                                                         Text(cell, fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal)
@@ -1394,6 +1654,21 @@ fun DesktopDocxViewerScreen(
             }
         }
     }
+
+    if (showUnsavedDialog) {
+        DesktopUnsavedChangesDialog(
+            fileName = activeFile.name,
+            onSaveAndClose = {
+                showUnsavedDialog = false
+                saveDocx(activeFile, navigateAfter = true)
+            },
+            onDiscard = {
+                showUnsavedDialog = false
+                onNavigateBack()
+            },
+            onDismiss = { showUnsavedDialog = false },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1406,6 +1681,7 @@ fun DesktopSpreadsheetViewerScreen(
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    var activeFile by remember(file.absolutePath) { mutableStateOf(file) }
     var originalBytes by remember { mutableStateOf<ByteArray?>(null) }
     var workbook by remember { mutableStateOf<SpreadsheetWorkbook?>(null) }
     var activeSheet by remember { mutableIntStateOf(0) }
@@ -1414,8 +1690,19 @@ fun DesktopSpreadsheetViewerScreen(
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var hasUnsaved by remember { mutableStateOf(false) }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(file.absolutePath) {
+        activeFile = file
+        isLoading = true
+        errorMsg = null
+        originalBytes = null
+        workbook = null
+        activeSheet = 0
+        selectedCell = null
+        formulaText = ""
+        hasUnsaved = false
+        showUnsavedDialog = false
         try {
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
             val parsed = withContext(Dispatchers.Default) {
@@ -1430,19 +1717,50 @@ fun DesktopSpreadsheetViewerScreen(
         }
     }
 
+    fun commitFormulaEdit() {
+        val (r, c) = selectedCell ?: return
+        val wb = workbook ?: return
+        val s = wb.sheets.getOrNull(activeSheet) ?: return
+        val existing = s.rows.getOrNull(r)?.getOrNull(c) ?: CellData()
+        if (formulaText == existing.editableInput) return
+        val newCell = SpreadsheetEngine.parseCellInput(formulaText)
+        val updatedRows = s.rows.mapIndexed { ri, row ->
+            if (ri != r) row else List(maxOf(row.size, c + 1)) { ci ->
+                if (ci == c) newCell else row.getOrNull(ci) ?: CellData()
+            }
+        }
+        workbook = wb.copy(sheets = wb.sheets.mapIndexed { idx, sh -> if (idx == activeSheet) sh.copy(rows = updatedRows) else sh })
+        hasUnsaved = true
+    }
+
     fun serialize(): ByteArray? {
         val wb = workbook ?: return null
         return if (wb.isCsv) SpreadsheetEngine.saveCsv(wb) else originalBytes?.let { SpreadsheetEngine.saveXlsx(it, wb) }
     }
 
-    fun saveSheet(target: File) {
+    fun saveSheet(target: File, navigateAfter: Boolean = false) {
+        commitFormulaEdit()
         scope.launch {
-            val out = runCatching { withContext(Dispatchers.Default) { serialize() } }.getOrNull() ?: return@launch
-            withContext(Dispatchers.IO) { target.writeBytes(out) }
-            originalBytes = out
-            hasUnsaved = false
-            onDocumentSaved(target)
-            snackbar.showSnackbar("Saved ${target.name}")
+            val saveRes = runCatching {
+                val out = withContext(Dispatchers.Default) { serialize() }
+                    ?: error("Spreadsheet could not be serialized.")
+                withContext(Dispatchers.IO) { target.writeBytes(out) }
+                out
+            }
+            val out = saveRes.getOrNull()
+            if (out != null) {
+                originalBytes = out
+                activeFile = target
+                hasUnsaved = false
+                onDocumentSaved(target)
+                if (navigateAfter) {
+                    onNavigateBack()
+                } else {
+                    snackbar.showSnackbar("Saved ${target.name}")
+                }
+            } else {
+                snackbar.showSnackbar(saveRes.exceptionOrNull()?.message ?: "Failed to save ${target.name}")
+            }
         }
     }
 
@@ -1450,29 +1768,40 @@ fun DesktopSpreadsheetViewerScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(onClick = {
+                        commitFormulaEdit()
+                        if (hasUnsaved) showUnsavedDialog = true else onNavigateBack()
+                    }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
                     if (hasUnsaved) {
-                        IconButton(onClick = { saveSheet(file) }) {
+                        IconButton(onClick = { saveSheet(activeFile) }) {
                             Icon(Icons.Outlined.Save, contentDescription = "Save", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                     IconButton(onClick = {
-                        scope.launch { DesktopFileHelper.pickSaveFile("edited_${file.name}")?.let(::saveSheet) }
+                        commitFormulaEdit()
+                        scope.launch { DesktopFileHelper.pickSaveFile("edited_${activeFile.name}")?.let { saveSheet(it) } }
                     }) { Icon(Icons.Outlined.SaveAs, contentDescription = "Save As") }
                     IconButton(onClick = {
+                        commitFormulaEdit()
                         val wb = workbook ?: return@IconButton
                         scope.launch {
-                            val dest = DesktopFileHelper.pickSaveFile("${file.nameWithoutExtension}.pdf") ?: return@launch
-                            val pdf = withContext(Dispatchers.Default) { DesktopPdfEngine.spreadsheetToPdf(wb) }
-                            withContext(Dispatchers.IO) { dest.writeBytes(pdf) }
-                            onDocumentSaved(dest)
-                            snackbar.showSnackbar("Exported to ${dest.name}")
+                            val dest = DesktopFileHelper.pickSaveFile("${activeFile.nameWithoutExtension}.pdf") ?: return@launch
+                            val exportRes = runCatching {
+                                val pdf = withContext(Dispatchers.Default) { DesktopPdfEngine.spreadsheetToPdf(wb) }
+                                withContext(Dispatchers.IO) { dest.writeBytes(pdf) }
+                            }
+                            if (exportRes.isSuccess) {
+                                onDocumentSaved(dest)
+                                snackbar.showSnackbar("Exported to ${dest.name}")
+                            } else {
+                                snackbar.showSnackbar(exportRes.exceptionOrNull()?.message ?: "Failed to export PDF")
+                            }
                         }
                     }) { Icon(Icons.Outlined.PictureAsPdf, contentDescription = "Export PDF") }
                 },
@@ -1496,37 +1825,28 @@ fun DesktopSpreadsheetViewerScreen(
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
                                 )
-                                IconButton(onClick = {
-                                    val s = sheet ?: return@IconButton
-                                    val newCell = SpreadsheetEngine.parseCellInput(formulaText)
-                                    val updatedRows = s.rows.mapIndexed { ri, row ->
-                                        if (ri != r) row else List(maxOf(row.size, c + 1)) { ci ->
-                                            if (ci == c) newCell else row.getOrNull(ci) ?: CellData()
-                                        }
-                                    }
-                                    workbook = wb.copy(sheets = wb.sheets.mapIndexed { idx, sh -> if (idx == activeSheet) sh.copy(rows = updatedRows) else sh })
-                                    hasUnsaved = true
-                                }) { Icon(Icons.Outlined.Check, contentDescription = "Apply") }
+                                IconButton(onClick = { commitFormulaEdit() }) { Icon(Icons.Outlined.Check, contentDescription = "Apply") }
                             }
                             HorizontalDivider()
                         }
                         if (sheet != null) {
                             val cols = sheet.colCount.coerceAtLeast(1)
-                            Column(
+                            LazyColumn(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .horizontalScroll(rememberScrollState())
-                                    .verticalScroll(rememberScrollState()),
+                                    .horizontalScroll(rememberScrollState()),
                             ) {
-                                Row {
-                                    Box(Modifier.width(48.dp).height(34.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant))
-                                    for (c in 0 until cols) {
-                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.width(120.dp).height(34.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                                            Text(SpreadsheetEngine.columnIndexToName(c), fontWeight = FontWeight.SemiBold)
+                                item(key = "header") {
+                                    Row {
+                                        Box(Modifier.width(48.dp).height(34.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant))
+                                        for (c in 0 until cols) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.width(120.dp).height(34.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                                                Text(SpreadsheetEngine.columnIndexToName(c), fontWeight = FontWeight.SemiBold)
+                                            }
                                         }
                                     }
                                 }
-                                sheet.rows.forEachIndexed { rIdx, row ->
+                                itemsIndexed(sheet.rows) { rIdx, row ->
                                     Row {
                                         Box(contentAlignment = Alignment.Center, modifier = Modifier.width(48.dp).height(36.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)) {
                                             Text("${rIdx + 1}", style = MaterialTheme.typography.labelMedium)
@@ -1543,6 +1863,7 @@ fun DesktopSpreadsheetViewerScreen(
                                                     .background(if (sel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface)
                                                     .border(if (sel) 1.5.dp else 0.5.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
                                                     .clickable {
+                                                        commitFormulaEdit()
                                                         selectedCell = rIdx to cIdx
                                                         formulaText = cell.editableInput
                                                     }
@@ -1559,7 +1880,16 @@ fun DesktopSpreadsheetViewerScreen(
                             HorizontalDivider()
                             ScrollableTabRow(selectedTabIndex = activeSheet) {
                                 wb.sheets.forEachIndexed { idx, s ->
-                                    Tab(selected = activeSheet == idx, onClick = { activeSheet = idx; selectedCell = null }, text = { Text(s.name) })
+                                    Tab(
+                                        selected = activeSheet == idx,
+                                        onClick = {
+                                            commitFormulaEdit()
+                                            activeSheet = idx
+                                            selectedCell = null
+                                            formulaText = ""
+                                        },
+                                        text = { Text(s.name) },
+                                    )
                                 }
                             }
                         }
@@ -1567,6 +1897,21 @@ fun DesktopSpreadsheetViewerScreen(
                 }
             }
         }
+    }
+
+    if (showUnsavedDialog) {
+        DesktopUnsavedChangesDialog(
+            fileName = activeFile.name,
+            onSaveAndClose = {
+                showUnsavedDialog = false
+                saveSheet(activeFile, navigateAfter = true)
+            },
+            onDiscard = {
+                showUnsavedDialog = false
+                onNavigateBack()
+            },
+            onDismiss = { showUnsavedDialog = false },
+        )
     }
 }
 
@@ -1579,6 +1924,7 @@ fun DesktopPptxViewerScreen(
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    var activeFile by remember(file.absolutePath) { mutableStateOf(file) }
     var originalBytes by remember { mutableStateOf<ByteArray?>(null) }
     var slides by remember { mutableStateOf<List<SlideData>>(emptyList()) }
     var currentIdx by remember { mutableIntStateOf(0) }
@@ -1587,8 +1933,19 @@ fun DesktopPptxViewerScreen(
     var isEditMode by remember { mutableStateOf(false) }
     var showNotes by remember { mutableStateOf(false) }
     var hasUnsaved by remember { mutableStateOf(false) }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(file.absolutePath) {
+        activeFile = file
+        isLoading = true
+        errorMsg = null
+        originalBytes = null
+        slides = emptyList()
+        currentIdx = 0
+        isEditMode = false
+        showNotes = false
+        hasUnsaved = false
+        showUnsavedDialog = false
         try {
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
             val parsed = withContext(Dispatchers.Default) { PptxEngine.parse(bytes) }
@@ -1601,15 +1958,32 @@ fun DesktopPptxViewerScreen(
         }
     }
 
-    fun savePptx(target: File) {
+    fun savePptx(target: File, navigateAfter: Boolean = false) {
         scope.launch {
-            val orig = originalBytes ?: return@launch
-            val out = runCatching { withContext(Dispatchers.Default) { PptxEngine.save(orig, PptxPresentation(slides)) } }.getOrNull() ?: return@launch
-            withContext(Dispatchers.IO) { target.writeBytes(out) }
-            originalBytes = out
-            hasUnsaved = false
-            onDocumentSaved(target)
-            snackbar.showSnackbar("Saved ${target.name}")
+            val orig = originalBytes
+            if (orig == null) {
+                snackbar.showSnackbar("Presentation is not loaded yet.")
+                return@launch
+            }
+            val saveRes = runCatching {
+                val out = withContext(Dispatchers.Default) { PptxEngine.save(orig, PptxPresentation(slides)) }
+                withContext(Dispatchers.IO) { target.writeBytes(out) }
+                out
+            }
+            val out = saveRes.getOrNull()
+            if (out != null) {
+                originalBytes = out
+                activeFile = target
+                hasUnsaved = false
+                onDocumentSaved(target)
+                if (navigateAfter) {
+                    onNavigateBack()
+                } else {
+                    snackbar.showSnackbar("Saved ${target.name}")
+                }
+            } else {
+                snackbar.showSnackbar(saveRes.exceptionOrNull()?.message ?: "Failed to save ${target.name}")
+            }
         }
     }
 
@@ -1617,9 +1991,11 @@ fun DesktopPptxViewerScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(onClick = {
+                        if (hasUnsaved) showUnsavedDialog = true else onNavigateBack()
+                    }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -1631,20 +2007,26 @@ fun DesktopPptxViewerScreen(
                         Icon(if (isEditMode) Icons.Outlined.Visibility else Icons.Outlined.Edit, contentDescription = "Edit")
                     }
                     if (hasUnsaved) {
-                        IconButton(onClick = { savePptx(file) }) {
+                        IconButton(onClick = { savePptx(activeFile) }) {
                             Icon(Icons.Outlined.Save, contentDescription = "Save", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                     IconButton(onClick = {
-                        scope.launch { DesktopFileHelper.pickSaveFile("edited_${file.name}")?.let(::savePptx) }
+                        scope.launch { DesktopFileHelper.pickSaveFile("edited_${activeFile.name}")?.let { savePptx(it) } }
                     }) { Icon(Icons.Outlined.SaveAs, contentDescription = "Save As") }
                     IconButton(onClick = {
                         scope.launch {
-                            val dest = DesktopFileHelper.pickSaveFile("${file.nameWithoutExtension}.pdf") ?: return@launch
-                            val pdf = withContext(Dispatchers.Default) { DesktopPdfEngine.pptxToPdf(PptxPresentation(slides)) }
-                            withContext(Dispatchers.IO) { dest.writeBytes(pdf) }
-                            onDocumentSaved(dest)
-                            snackbar.showSnackbar("Exported to ${dest.name}")
+                            val dest = DesktopFileHelper.pickSaveFile("${activeFile.nameWithoutExtension}.pdf") ?: return@launch
+                            val exportRes = runCatching {
+                                val pdf = withContext(Dispatchers.Default) { DesktopPdfEngine.pptxToPdf(PptxPresentation(slides)) }
+                                withContext(Dispatchers.IO) { dest.writeBytes(pdf) }
+                            }
+                            if (exportRes.isSuccess) {
+                                onDocumentSaved(dest)
+                                snackbar.showSnackbar("Exported to ${dest.name}")
+                            } else {
+                                snackbar.showSnackbar(exportRes.exceptionOrNull()?.message ?: "Failed to export PDF")
+                            }
                         }
                     }) { Icon(Icons.Outlined.PictureAsPdf, contentDescription = "Export PDF") }
                 },
@@ -1726,5 +2108,20 @@ fun DesktopPptxViewerScreen(
                 }
             }
         }
+    }
+
+    if (showUnsavedDialog) {
+        DesktopUnsavedChangesDialog(
+            fileName = activeFile.name,
+            onSaveAndClose = {
+                showUnsavedDialog = false
+                savePptx(activeFile, navigateAfter = true)
+            },
+            onDiscard = {
+                showUnsavedDialog = false
+                onNavigateBack()
+            },
+            onDismiss = { showUnsavedDialog = false },
+        )
     }
 }
