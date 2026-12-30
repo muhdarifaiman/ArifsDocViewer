@@ -274,6 +274,8 @@ fun DesktopPdfViewerScreen(
     onPageChanged: (Int) -> Unit,
     onDocumentSaved: (File) -> Unit,
     onNavigateBack: () -> Unit,
+    closeRequestNonce: Int = 0,
+    onCloseCancelled: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -363,6 +365,7 @@ fun DesktopPdfViewerScreen(
         matchingPages = emptyList()
         matchCursor = 0
         mode = DesktopPdfMode.READ
+        zoom = 1f
         try {
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
             loadPdf(bytes, initialPageIndex)
@@ -1031,6 +1034,12 @@ fun DesktopPdfViewerScreen(
         )
     }
 
+    LaunchedEffect(closeRequestNonce) {
+        if (closeRequestNonce > 0) {
+            if (hasUnsaved) showUnsavedDialog = true else onNavigateBack()
+        }
+    }
+
     if (showUnsavedDialog) {
         DesktopUnsavedChangesDialog(
             fileName = activeFile.name,
@@ -1042,7 +1051,10 @@ fun DesktopPdfViewerScreen(
                 showUnsavedDialog = false
                 onNavigateBack()
             },
-            onDismiss = { showUnsavedDialog = false },
+            onDismiss = {
+                showUnsavedDialog = false
+                onCloseCancelled()
+            },
         )
     }
 }
@@ -1389,11 +1401,14 @@ fun DesktopDocxViewerScreen(
     file: File,
     onDocumentSaved: (File) -> Unit,
     onNavigateBack: () -> Unit,
+    closeRequestNonce: Int = 0,
+    onCloseCancelled: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var activeFile by remember(file.absolutePath) { mutableStateOf(file) }
     var originalBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var docMeta by remember { mutableStateOf(DocxDocument(emptyList())) }
     var blocks by remember { mutableStateOf<List<DocxBlock>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -1409,6 +1424,7 @@ fun DesktopDocxViewerScreen(
         isLoading = true
         errorMsg = null
         originalBytes = null
+        docMeta = DocxDocument(emptyList())
         blocks = emptyList()
         isEditMode = false
         selectedIdx = -1
@@ -1420,6 +1436,7 @@ fun DesktopDocxViewerScreen(
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
             val parsed = withContext(Dispatchers.Default) { DocxEngine.parse(bytes) }
             originalBytes = bytes
+            docMeta = parsed
             blocks = parsed.blocks
         } catch (e: Exception) {
             errorMsg = e.message ?: "Unable to open Word document."
@@ -1561,26 +1578,34 @@ fun DesktopDocxViewerScreen(
             when {
                 isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 errorMsg != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(errorMsg!!, color = MaterialTheme.colorScheme.error) }
-                else -> LazyColumn(
-                    contentPadding = PaddingValues(28.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize().widthIn(max = 860.dp).align(Alignment.CenterHorizontally),
-                ) {
-                    itemsIndexed(blocks, key = { _, b -> b.id }) { idx, block ->
-                        when (block) {
-                            is DocxBlock.Paragraph -> {
-                                val size = when (block.headingLevel) { 1 -> 24.sp; 2 -> 20.sp; 3 -> 17.sp; else -> 15.sp }
-                                val style = TextStyle(
-                                    fontSize = size,
-                                    fontWeight = if (block.isBold || block.headingLevel > 0) FontWeight.SemiBold else FontWeight.Normal,
-                                    fontStyle = if (block.isItalic) FontStyle.Italic else FontStyle.Normal,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                val match = searchQuery.isNotBlank() && block.text.contains(searchQuery, ignoreCase = true)
-                                Box(
-                                    modifier = if (match) Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f), RoundedCornerShape(6.dp)).padding(6.dp) else Modifier.fillMaxWidth(),
-                                ) {
-                                    if (isEditMode) {
+                blocks.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No content found in this Word document.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                else -> if (!isEditMode) {
+                    DesktopDocxPaperPagesView(
+                        blocks = blocks,
+                        docMeta = docMeta,
+                        searchQuery = searchQuery,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(28.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize().widthIn(max = 860.dp).align(Alignment.CenterHorizontally),
+                    ) {
+                        itemsIndexed(blocks, key = { _, b -> b.id }) { idx, block ->
+                            when (block) {
+                                is DocxBlock.Paragraph -> {
+                                    val size = when (block.headingLevel) { 1 -> 24.sp; 2 -> 20.sp; 3 -> 17.sp; else -> 15.sp }
+                                    val style = TextStyle(
+                                        fontSize = size,
+                                        fontWeight = if (block.isBold || block.headingLevel > 0) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontStyle = if (block.isItalic) FontStyle.Italic else FontStyle.Normal,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    val match = searchQuery.isNotBlank() && block.text.contains(searchQuery, ignoreCase = true)
+                                    Box(
+                                        modifier = if (match) Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f), RoundedCornerShape(6.dp)).padding(6.dp) else Modifier.fillMaxWidth(),
+                                    ) {
                                         OutlinedTextField(
                                             value = block.text,
                                             onValueChange = { t ->
@@ -1593,28 +1618,24 @@ fun DesktopDocxViewerScreen(
                                                 .fillMaxWidth()
                                                 .onFocusChanged { if (it.isFocused) selectedIdx = idx },
                                         )
-                                    } else {
-                                        Text(if (block.isListItem) "•  ${block.text}" else block.text, style = style)
                                     }
                                 }
-                            }
-                            is DocxBlock.Table -> {
-                                Column(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                                    block.rows.forEachIndexed { r, row ->
-                                        Row {
-                                            row.forEachIndexed { c, cell ->
-                                                val cellMatch = searchQuery.isNotBlank() && cell.contains(searchQuery, ignoreCase = true)
-                                                Box(
-                                                    Modifier
-                                                        .width(150.dp)
-                                                        .background(
-                                                            if (cellMatch) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)
-                                                            else Color.Transparent,
-                                                        )
-                                                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-                                                        .padding(8.dp),
-                                                ) {
-                                                    if (isEditMode) {
+                                is DocxBlock.Table -> {
+                                    Column(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                                        block.rows.forEachIndexed { r, row ->
+                                            Row {
+                                                row.forEachIndexed { c, cell ->
+                                                    val cellMatch = searchQuery.isNotBlank() && cell.contains(searchQuery, ignoreCase = true)
+                                                    Box(
+                                                        Modifier
+                                                            .width(150.dp)
+                                                            .background(
+                                                                if (cellMatch) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)
+                                                                else Color.Transparent,
+                                                            )
+                                                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                                                            .padding(8.dp),
+                                                    ) {
                                                         BasicTextField(
                                                             value = cell,
                                                             onValueChange = { v ->
@@ -1631,27 +1652,31 @@ fun DesktopDocxViewerScreen(
                                                                 .fillMaxWidth()
                                                                 .onFocusChanged { if (it.isFocused) selectedIdx = idx },
                                                         )
-                                                    } else {
-                                                        Text(cell, fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal)
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            is DocxBlock.ImageBlock -> {
-                                val bmp = remember(block.id) {
-                                    runCatching { ImageIO.read(ByteArrayInputStream(block.bytes))?.toComposeImageBitmap() }.getOrNull()
-                                }
-                                if (bmp != null) {
-                                    Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
+                                is DocxBlock.ImageBlock -> {
+                                    val bmp = remember(block.id) {
+                                        runCatching { ImageIO.read(ByteArrayInputStream(block.bytes))?.toComposeImageBitmap() }.getOrNull()
+                                    }
+                                    if (bmp != null) {
+                                        Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    LaunchedEffect(closeRequestNonce) {
+        if (closeRequestNonce > 0) {
+            if (hasUnsaved) showUnsavedDialog = true else onNavigateBack()
         }
     }
 
@@ -1666,7 +1691,10 @@ fun DesktopDocxViewerScreen(
                 showUnsavedDialog = false
                 onNavigateBack()
             },
-            onDismiss = { showUnsavedDialog = false },
+            onDismiss = {
+                showUnsavedDialog = false
+                onCloseCancelled()
+            },
         )
     }
 }
@@ -1678,6 +1706,8 @@ fun DesktopSpreadsheetViewerScreen(
     isCsv: Boolean,
     onDocumentSaved: (File) -> Unit,
     onNavigateBack: () -> Unit,
+    closeRequestNonce: Int = 0,
+    onCloseCancelled: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -1812,6 +1842,7 @@ fun DesktopSpreadsheetViewerScreen(
             when {
                 isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 errorMsg != null -> Text(errorMsg!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.align(Alignment.Center))
+                workbook == null || workbook?.sheets.orEmpty().isEmpty() -> Text("No sheets found in this spreadsheet.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.Center))
                 else -> {
                     val wb = workbook ?: return@Box
                     val sheet = wb.sheets.getOrNull(activeSheet)
@@ -1899,6 +1930,13 @@ fun DesktopSpreadsheetViewerScreen(
         }
     }
 
+    LaunchedEffect(closeRequestNonce) {
+        if (closeRequestNonce > 0) {
+            commitFormulaEdit()
+            if (hasUnsaved) showUnsavedDialog = true else onNavigateBack()
+        }
+    }
+
     if (showUnsavedDialog) {
         DesktopUnsavedChangesDialog(
             fileName = activeFile.name,
@@ -1910,7 +1948,10 @@ fun DesktopSpreadsheetViewerScreen(
                 showUnsavedDialog = false
                 onNavigateBack()
             },
-            onDismiss = { showUnsavedDialog = false },
+            onDismiss = {
+                showUnsavedDialog = false
+                onCloseCancelled()
+            },
         )
     }
 }
@@ -1921,11 +1962,14 @@ fun DesktopPptxViewerScreen(
     file: File,
     onDocumentSaved: (File) -> Unit,
     onNavigateBack: () -> Unit,
+    closeRequestNonce: Int = 0,
+    onCloseCancelled: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var activeFile by remember(file.absolutePath) { mutableStateOf(file) }
     var originalBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var slideAspectRatio by remember { mutableStateOf(16f / 9f) }
     var slides by remember { mutableStateOf<List<SlideData>>(emptyList()) }
     var currentIdx by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
@@ -1940,6 +1984,7 @@ fun DesktopPptxViewerScreen(
         isLoading = true
         errorMsg = null
         originalBytes = null
+        slideAspectRatio = 16f / 9f
         slides = emptyList()
         currentIdx = 0
         isEditMode = false
@@ -1950,6 +1995,7 @@ fun DesktopPptxViewerScreen(
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
             val parsed = withContext(Dispatchers.Default) { PptxEngine.parse(bytes) }
             originalBytes = bytes
+            slideAspectRatio = parsed.aspectRatio
             slides = parsed.slides
         } catch (e: Exception) {
             errorMsg = e.message ?: "Unable to open presentation."
@@ -2042,16 +2088,22 @@ fun DesktopPptxViewerScreen(
                     val safeIdx = currentIdx.coerceIn(0, slides.lastIndex)
                     val slide = slides[safeIdx]
                     Column(Modifier.fillMaxSize()) {
-                        Card(
-                            shape = RoundedCornerShape(14.dp),
-                            elevation = CardDefaults.cardElevation(2.dp),
-                            modifier = Modifier.weight(1f).fillMaxWidth().padding(20.dp),
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                        if (!isEditMode) {
+                            DesktopPptxSlideCanvasView(
+                                slide = slide,
+                                aspectRatio = slideAspectRatio,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                        } else {
+                            Card(
+                                shape = RoundedCornerShape(14.dp),
+                                elevation = CardDefaults.cardElevation(2.dp),
+                                modifier = Modifier.weight(1f).fillMaxWidth().padding(20.dp),
                             ) {
-                                if (isEditMode) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                                ) {
                                     OutlinedTextField(
                                         value = slide.title,
                                         onValueChange = { t ->
@@ -2071,16 +2123,13 @@ fun DesktopPptxViewerScreen(
                                         minLines = 5,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
-                                } else {
-                                    if (slide.title.isNotBlank()) Text(slide.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                                    slide.bodyParagraphs.forEach { if (it.isNotBlank()) Text("•  $it", style = MaterialTheme.typography.bodyLarge) }
-                                }
-                                slide.images.forEach { imgBytes ->
-                                    val bmp = remember(imgBytes) {
-                                        runCatching { ImageIO.read(ByteArrayInputStream(imgBytes))?.toComposeImageBitmap() }.getOrNull()
-                                    }
-                                    if (bmp != null) {
-                                        Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
+                                    slide.images.forEach { imgBytes ->
+                                        val bmp = remember(imgBytes) {
+                                            runCatching { ImageIO.read(ByteArrayInputStream(imgBytes))?.toComposeImageBitmap() }.getOrNull()
+                                        }
+                                        if (bmp != null) {
+                                            Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
+                                        }
                                     }
                                 }
                             }
@@ -2110,6 +2159,12 @@ fun DesktopPptxViewerScreen(
         }
     }
 
+    LaunchedEffect(closeRequestNonce) {
+        if (closeRequestNonce > 0) {
+            if (hasUnsaved) showUnsavedDialog = true else onNavigateBack()
+        }
+    }
+
     if (showUnsavedDialog) {
         DesktopUnsavedChangesDialog(
             fileName = activeFile.name,
@@ -2121,7 +2176,10 @@ fun DesktopPptxViewerScreen(
                 showUnsavedDialog = false
                 onNavigateBack()
             },
-            onDismiss = { showUnsavedDialog = false },
+            onDismiss = {
+                showUnsavedDialog = false
+                onCloseCancelled()
+            },
         )
     }
 }

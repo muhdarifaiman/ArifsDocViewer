@@ -40,6 +40,8 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Merge
@@ -63,6 +65,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -201,14 +204,19 @@ fun DesktopToolFlowScreen(
     }
 
     fun loadPrimaryPdf(file: File) {
-        selectedFiles = listOf(file)
         errorText = null
         if (tool in setOf(DesktopPdfTool.SPLIT_PDF, DesktopPdfTool.REMOVE_PAGES, DesktopPdfTool.EXTRACT_PAGES, DesktopPdfTool.ORGANIZE_PDF)) {
+            primaryPdfBytes = null
+            thumbnails = emptyList()
+            pageOps = emptyList()
+            selectedPages = emptySet()
+            selectedFiles = emptyList()
             scope.launch {
                 isBusy = true
                 try {
                     val bytes = withContext(Dispatchers.IO) { file.readBytes() }
                     val thumbs = DesktopPdfEngine.renderThumbnails(bytes)
+                    selectedFiles = listOf(file)
                     primaryPdfBytes = bytes
                     thumbnails = thumbs
                     pageOps = thumbs.indices.map { PageOperation(it) }
@@ -220,12 +228,18 @@ fun DesktopToolFlowScreen(
                     isBusy = false
                 }
             }
+        } else {
+            selectedFiles = listOf(file)
         }
     }
 
     LaunchedEffect(initialSelectedFiles) {
-        if (initialSelectedFiles.size == 1 && tool != DesktopPdfTool.MERGE_PDF) {
-            loadPrimaryPdf(initialSelectedFiles.first())
+        if (initialSelectedFiles.isNotEmpty()) {
+            when (tool) {
+                DesktopPdfTool.JPG_TO_PDF -> imageFiles = initialSelectedFiles
+                DesktopPdfTool.MERGE_PDF -> selectedFiles = initialSelectedFiles
+                else -> if (initialSelectedFiles.size == 1) loadPrimaryPdf(initialSelectedFiles.first())
+            }
         }
     }
 
@@ -276,7 +290,7 @@ fun DesktopToolFlowScreen(
                         listOf("compressed_${file.name}" to res.bytes)
                     }
                     DesktopPdfTool.JPG_TO_PDF -> {
-                        val out = DesktopPdfEngine.imagesToPdf(imageFiles, pageSize, imageMargin)
+                        val out = DesktopPdfEngine.imagesToPdf(imageFiles, pageSize, imageMargin, compressionQuality)
                         listOf("images_to_pdf.pdf" to out)
                     }
                     DesktopPdfTool.WATERMARK_PDF -> {
@@ -344,6 +358,12 @@ fun DesktopToolFlowScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            DesktopToolStepHeader(
+                step = if (stepPreview) 2 else 1,
+                step1Label = "Pick File & Options",
+                step2Label = "Preview & Save",
+                motionEnabled = settings.motionEnabled,
+            )
             if (isBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             errorText?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
@@ -395,12 +415,16 @@ fun DesktopToolFlowScreen(
                             onClick = {
                                 scope.launch {
                                     val dest = DesktopFileHelper.pickSaveFile(item.first, "Save Output PDF") ?: return@launch
-                                    withContext(Dispatchers.IO) { dest.writeBytes(item.second) }
-                                    savedIndices = savedIndices + activeOutputIdx
-                                    if (outputs.size <= 1) {
-                                        onOpenGeneratedPdf(dest)
-                                    } else {
-                                        snackbar.showSnackbar("Saved ${dest.name} (${savedIndices.size}/${outputs.size})")
+                                    try {
+                                        withContext(Dispatchers.IO) { dest.writeBytes(item.second) }
+                                        savedIndices = savedIndices + activeOutputIdx
+                                        if (outputs.size <= 1) {
+                                            onOpenGeneratedPdf(dest)
+                                        } else {
+                                            snackbar.showSnackbar("Saved ${dest.name} (${savedIndices.size}/${outputs.size})")
+                                        }
+                                    } catch (e: Exception) {
+                                        errorText = e.message ?: "Failed to save ${dest.name}."
                                     }
                                 }
                             },
@@ -423,15 +447,60 @@ fun DesktopToolFlowScreen(
                     modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 ) {
                     if (tool == DesktopPdfTool.JPG_TO_PDF) {
-                        Button(onClick = {
-                            scope.launch {
-                                val picked = DesktopFileHelper.pickOpenMultipleFiles("Select Images", setOf("jpg", "jpeg", "png"))
-                                if (picked.isNotEmpty()) imageFiles = imageFiles + picked
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = {
+                                scope.launch {
+                                    val picked = DesktopFileHelper.pickOpenMultipleFiles("Select Images", setOf("jpg", "jpeg", "png"))
+                                    if (picked.isNotEmpty()) imageFiles = imageFiles + picked
+                                }
+                            }) {
+                                Icon(Icons.Outlined.FolderOpen, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Choose Images (${imageFiles.size} selected)")
                             }
-                        }) {
-                            Icon(Icons.Outlined.FolderOpen, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Choose Images (${imageFiles.size} selected)")
+                            if (imageFiles.isNotEmpty()) {
+                                TextButton(onClick = { imageFiles = emptyList() }) {
+                                    Text("Clear")
+                                }
+                            }
+                        }
+                        if (imageFiles.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                imageFiles.forEachIndexed { idx, imgFile ->
+                                    Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                "${idx + 1}. ${imgFile.name}",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            IconButton(
+                                                enabled = idx > 0,
+                                                onClick = {
+                                                    val m = imageFiles.toMutableList()
+                                                    m.add(idx - 1, m.removeAt(idx))
+                                                    imageFiles = m
+                                                },
+                                            ) { Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Move Up") }
+                                            IconButton(
+                                                enabled = idx < imageFiles.lastIndex,
+                                                onClick = {
+                                                    val m = imageFiles.toMutableList()
+                                                    m.add(idx + 1, m.removeAt(idx))
+                                                    imageFiles = m
+                                                },
+                                            ) { Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Move Down") }
+                                            IconButton(
+                                                onClick = { imageFiles = imageFiles.toMutableList().apply { removeAt(idx) } },
+                                            ) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove") }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         DesktopConversionPagePreviewCard(
                             pageSize = pageSize,
@@ -472,13 +541,55 @@ fun DesktopToolFlowScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (tool == DesktopPdfTool.MERGE_PDF) "Add PDF Files" else "Browse File")
                             }
-                            if (selectedFiles.isNotEmpty()) {
+                            if (tool == DesktopPdfTool.MERGE_PDF && selectedFiles.isNotEmpty()) {
+                                TextButton(onClick = { selectedFiles = emptyList() }) {
+                                    Text("Clear")
+                                }
+                            } else if (selectedFiles.isNotEmpty()) {
                                 Text(
                                     selectedFiles.joinToString(", ") { it.name },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
+                            }
+                        }
+                        if (tool == DesktopPdfTool.MERGE_PDF && selectedFiles.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                selectedFiles.forEachIndexed { idx, pdfFile ->
+                                    Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                "${idx + 1}. ${pdfFile.name}",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            IconButton(
+                                                enabled = idx > 0,
+                                                onClick = {
+                                                    val m = selectedFiles.toMutableList()
+                                                    m.add(idx - 1, m.removeAt(idx))
+                                                    selectedFiles = m
+                                                },
+                                            ) { Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Move Up") }
+                                            IconButton(
+                                                enabled = idx < selectedFiles.lastIndex,
+                                                onClick = {
+                                                    val m = selectedFiles.toMutableList()
+                                                    m.add(idx + 1, m.removeAt(idx))
+                                                    selectedFiles = m
+                                                },
+                                            ) { Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Move Down") }
+                                            IconButton(
+                                                onClick = { selectedFiles = selectedFiles.toMutableList().apply { removeAt(idx) } },
+                                            ) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove") }
+                                        }
+                                    }
+                                }
                             }
                         }
 

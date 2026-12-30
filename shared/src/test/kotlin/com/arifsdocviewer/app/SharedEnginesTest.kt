@@ -300,4 +300,168 @@ class SharedEnginesTest {
             }
         }
     }
+
+    @Test
+    fun engines_throwOnZeroByteOrNonZipInput() {
+        val junk = "not a zip".toByteArray()
+        for (input in listOf(ByteArray(0), junk)) {
+            try {
+                DocxEngine.parse(input)
+                fail("Expected DocxEngine.parse to throw")
+            } catch (_: IllegalArgumentException) {
+            }
+            try {
+                SpreadsheetEngine.parseXlsx(input)
+                fail("Expected SpreadsheetEngine.parseXlsx to throw")
+            } catch (_: IllegalArgumentException) {
+            }
+            try {
+                PptxEngine.parse(input)
+                fail("Expected PptxEngine.parse to throw")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        try {
+            DocxEngine.save(ByteArray(0), com.arifsdocviewer.app.engine.docx.DocxDocument(emptyList()))
+            fail("Expected DocxEngine.save(0-byte) to throw")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    @Test
+    fun spreadsheetEngine_handlesSparseSheetsCircularRefsAndStringRefs() {
+        val xlsx = buildZip(
+            mapOf(
+                "xl/workbook.xml" to """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                              xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                      <sheets><sheet name="Sparse" sheetId="1" r:id="rId1"/></sheets>
+                    </workbook>
+                """.trimIndent().toByteArray(),
+                "xl/_rels/workbook.xml.rels" to """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                    </Relationships>
+                """.trimIndent().toByteArray(),
+                "xl/worksheets/sheet1.xml" to """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                      <sheetData>
+                        <row r="5000"><c r="XFD5000"><v>99</v></c></row>
+                      </sheetData>
+                    </worksheet>
+                """.trimIndent().toByteArray(),
+            ),
+        )
+        val wb = SpreadsheetEngine.parseXlsx(xlsx)
+        assertEquals(5000, wb.sheets[0].rowCount)
+        assertEquals("99", wb.sheets[0].cellAt(4999, 16383).rawValue)
+        val saved = SpreadsheetEngine.saveXlsx(xlsx, wb)
+        val reparsed = SpreadsheetEngine.parseXlsx(saved)
+        assertEquals("99", reparsed.sheets[0].cellAt(4999, 16383).rawValue)
+
+        val circSheet = SheetData(
+            name = "Circ",
+            sheetPath = "xl/worksheets/sheet1.xml",
+            rows = listOf(
+                listOf(
+                    CellData(formula = "B1"),
+                    CellData(formula = "A1"),
+                    CellData(rawValue = "Hello"),
+                ),
+            ),
+        )
+        assertEquals("#REF!", FormulaEvaluator.evaluate("=A1+1", circSheet))
+        assertEquals("#REF!", FormulaEvaluator.evaluate("=SUM(A1:B1)", circSheet))
+        assertEquals("Hello", FormulaEvaluator.evaluate("=C1", circSheet))
+    }
+
+    @Test
+    fun docxEngine_preservesMultipleImagesInSameParagraph() {
+        val img1 = byteArrayOf(1, 2, 3)
+        val img2 = byteArrayOf(4, 5, 6)
+        val docx = buildZip(
+            mapOf(
+                "word/document.xml" to """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                      <w:body>
+                        <w:p>
+                          <w:r><a:blip r:embed="rId1"/></w:r>
+                          <w:r><a:blip r:embed="rId2"/></w:r>
+                        </w:p>
+                      </w:body>
+                    </w:document>
+                """.trimIndent().toByteArray(),
+                "word/_rels/document.xml.rels" to """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img1.png"/>
+                      <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img2.png"/>
+                    </Relationships>
+                """.trimIndent().toByteArray(),
+                "word/media/img1.png" to img1,
+                "word/media/img2.png" to img2,
+            ),
+        )
+        val parsed = DocxEngine.parse(docx)
+        assertEquals(2, parsed.blocks.size)
+        val saved = DocxEngine.save(docx, parsed)
+        val reparsed = DocxEngine.parse(saved)
+        assertEquals(2, reparsed.blocks.size)
+        assertArrayEquals(img1, (reparsed.blocks[0] as DocxBlock.ImageBlock).bytes)
+        assertArrayEquals(img2, (reparsed.blocks[1] as DocxBlock.ImageBlock).bytes)
+    }
+
+    @Test
+    fun pptxEngine_doesNotMergeBodyIntoTitleAndSavesNewNotes() {
+        val pptx = buildZip(
+            mapOf(
+                "ppt/presentation.xml" to """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                                    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                      <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+                    </p:presentation>
+                """.trimIndent().toByteArray(),
+                "ppt/_rels/presentation.xml.rels" to """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+                    </Relationships>
+                """.trimIndent().toByteArray(),
+                "ppt/slides/slide1.xml" to """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                           xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                      <p:cSld><p:spTree>
+                        <p:sp>
+                          <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+                          <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Only Title</a:t></a:r></a:p></p:txBody>
+                        </p:sp>
+                      </p:spTree></p:cSld>
+                    </p:sld>
+                """.trimIndent().toByteArray(),
+            ),
+        )
+        val parsed = PptxEngine.parse(pptx)
+        val edited = parsed.copy(
+            slides = listOf(
+                parsed.slides[0].copy(
+                    title = "Only Title",
+                    bodyParagraphs = listOf("Bullet 1", "Bullet 2"),
+                    speakerNotes = "New speaker note",
+                ),
+            ),
+        )
+        val saved = PptxEngine.save(pptx, edited)
+        val reparsed = PptxEngine.parse(saved)
+        assertEquals("Only Title", reparsed.slides[0].title)
+        assertEquals(listOf("Bullet 1", "Bullet 2"), reparsed.slides[0].bodyParagraphs)
+        assertEquals("New speaker note", reparsed.slides[0].speakerNotes)
+    }
 }

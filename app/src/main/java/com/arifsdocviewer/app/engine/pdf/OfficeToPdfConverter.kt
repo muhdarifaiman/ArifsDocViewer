@@ -224,14 +224,7 @@ object OfficeToPdfConverter {
                     canvas.drawText(bandLabel, margin, y + 14f, headerPaint)
                     y += 26f
 
-                    sheet.rows.forEachIndexed { rIdx, row ->
-                        if (y + rowH > pageH - margin) {
-                            pdf.finishPage(page)
-                            pageNum++
-                            page = pdf.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
-                            canvas = page.canvas
-                            y = margin
-                        }
+                    fun drawRowCells(rIdx: Int, row: List<com.arifsdocviewer.app.engine.spreadsheet.CellData>) {
                         for (cIdx in colStart until colEnd) {
                             val left = margin + (cIdx - colStart) * colW
                             if (rIdx == 0) {
@@ -254,6 +247,22 @@ object OfficeToPdfConverter {
                             }
                         }
                         y += rowH
+                    }
+
+                    sheet.rows.forEachIndexed { rIdx, row ->
+                        if (y + rowH > pageH - margin) {
+                            pdf.finishPage(page)
+                            pageNum++
+                            page = pdf.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+                            canvas = page.canvas
+                            y = margin
+                            canvas.drawText("$bandLabel (cont.)", margin, y + 14f, headerPaint)
+                            y += 26f
+                            if (rIdx > 0 && sheet.rows.isNotEmpty()) {
+                                drawRowCells(0, sheet.rows.first())
+                            }
+                        }
+                        drawRowCells(rIdx, row)
                     }
                     pdf.finishPage(page)
                     colStart = colEnd

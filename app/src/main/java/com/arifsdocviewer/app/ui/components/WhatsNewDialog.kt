@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.arifsdocviewer.app.data.AppChangelog
+import com.arifsdocviewer.app.data.AppPlatform
 import com.arifsdocviewer.app.data.ReleaseChangelog
 import com.arifsdocviewer.app.ui.theme.ExpressiveMotion
 import com.arifsdocviewer.app.ui.theme.LocalMotionEnabled
@@ -49,7 +50,7 @@ import com.arifsdocviewer.app.ui.theme.LocalMotionEnabled
 @Composable
 fun WhatsNewDialog(
     changelog: ReleaseChangelog,
-    previousReleases: List<ReleaseChangelog> = AppChangelog.allReleases.drop(1),
+    previousReleases: List<ReleaseChangelog> = AppChangelog.releasesFor(AppPlatform.ANDROID).drop(1),
     onDismiss: () -> Unit,
 ) {
     val motionEnabled = LocalMotionEnabled.current

@@ -56,15 +56,17 @@ object DesktopPdfEngine {
 
     suspend fun renderPdfPages(pdfBytes: ByteArray, dpi: Float = 135f): List<ImageBitmap> =
         withContext(Dispatchers.Default) {
-            PDDocument.load(ByteArrayInputStream(pdfBytes)).use { doc ->
+            PDDocument.load(ByteArrayInputStream(pdfBytes), MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 val renderer = PDFRenderer(doc)
-                val maxDimensionPx = 2200f
-                List(doc.numberOfPages) { idx ->
+                val total = doc.numberOfPages
+                val maxDimensionPx = if (total > 150) 1400f else 2200f
+                val targetDpi = if (total > 150) min(dpi, 96f) else dpi
+                List(total) { idx ->
                     val page = doc.getPage(idx)
                     val box = page.cropBox ?: page.mediaBox
                     val maxPt = maxOf(box.width, box.height).coerceAtLeast(1f)
                     val maxDpiForPage = (maxDimensionPx * 72f) / maxPt
-                    val effectiveDpi = min(dpi, maxDpiForPage).coerceIn(36f, 300f)
+                    val effectiveDpi = min(targetDpi, maxDpiForPage).coerceIn(36f, 300f)
                     val rendered = renderer.renderImageWithDPI(idx, effectiveDpi, ImageType.RGB)
                     downscaleBufferedImage(rendered, maxDimensionPx.toInt()).toComposeImageBitmap()
                 }
@@ -209,13 +211,21 @@ object DesktopPdfEngine {
         imageFiles: List<File>,
         pageSize: PageSizeOption,
         marginOption: ImageMarginOption,
+        qualityPercent: Int = 88,
     ): ByteArray = withContext(Dispatchers.IO) {
         require(imageFiles.isNotEmpty()) { "Select at least one image." }
+        val clampedQuality = qualityPercent.coerceIn(20, 100)
+        val jpegQuality = (clampedQuality / 100f).coerceIn(0.25f, 0.96f)
+        val maxDim = when {
+            clampedQuality >= 85 -> 2200
+            clampedQuality >= 60 -> 1600
+            else -> 1100
+        }
         PDDocument().use { doc ->
             for (file in imageFiles) {
                 val raw = runCatching { ImageIO.read(file) }.getOrNull() ?: continue
-                val scaled = downscaleBufferedImage(raw, 2200)
-                val pdImage = JPEGFactory.createFromImage(doc, scaled, 0.88f)
+                val scaled = downscaleBufferedImage(raw, maxDim)
+                val pdImage = JPEGFactory.createFromImage(doc, scaled, jpegQuality)
                 val imgW = scaled.width.coerceAtLeast(1).toFloat()
                 val imgH = scaled.height.coerceAtLeast(1).toFloat()
                 val rect = when (pageSize) {
@@ -272,20 +282,31 @@ object DesktopPdfEngine {
     }
 
     fun addWatermark(pdfBytes: ByteArray, config: WatermarkConfig): ByteArray {
-        val safeText = config.text.trim().ifBlank { "CONFIDENTIAL" }
+        val safeText = sanitizeSingleLineText(config.text).trim().ifBlank { "CONFIDENTIAL" }
         val r = ((config.colorArgb shr 16) and 0xFF) / 255f
         val g = ((config.colorArgb shr 8) and 0xFF) / 255f
         val b = (config.colorArgb and 0xFF) / 255f
         val clampedOpacity = config.opacity.coerceIn(0.05f, 0.90f)
         val fontSize = (42f * config.fontSizeScale).coerceIn(14f, 96f)
+        val wmFont = PDType1Font.HELVETICA_BOLD
+        val pageNumFont = PDType1Font.HELVETICA
 
         PDDocument.load(ByteArrayInputStream(pdfBytes)).use { doc ->
             val total = doc.numberOfPages
             doc.pages.forEachIndexed { idx, page ->
-                val box = page.mediaBox
-                val pageW = box.width
-                val pageH = box.height
+                val box = page.cropBox ?: page.mediaBox
+                val transform = PdfAnnotationUtils.computeVisualTransform(
+                    lowerLeftX = box.lowerLeftX,
+                    lowerLeftY = box.lowerLeftY,
+                    rawWidth = box.width,
+                    rawHeight = box.height,
+                    rotationDegrees = page.rotation,
+                )
+                val pageW = transform.visualWidth
+                val pageH = transform.visualHeight
                 PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                    cs.saveGraphicsState()
+                    cs.transform(Matrix(transform.a, transform.b, transform.c, transform.d, transform.e, transform.f))
                     if (safeText.isNotBlank()) {
                         cs.saveGraphicsState()
                         cs.setGraphicsStateParameters(
@@ -294,24 +315,23 @@ object DesktopPdfEngine {
                             },
                         )
                         cs.setNonStrokingColor(r, g, b)
-                        cs.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
+                        cs.setFont(wmFont, fontSize)
                         when (config.position) {
                             WatermarkPosition.DIAGONAL_CENTER -> {
+                                val rad = Math.toRadians(config.rotationDegrees.toDouble())
+                                val textW = runCatching { wmFont.getStringWidth(safeText) / 1000f * fontSize }
+                                    .getOrDefault(safeText.length * fontSize * 0.55f)
+                                val tx = pageW / 2f - (cos(rad) * textW / 2.0).toFloat()
+                                val ty = pageH / 2f - (sin(rad) * textW / 2.0).toFloat()
                                 cs.beginText()
-                                cs.setTextMatrix(
-                                    Matrix.getRotateInstance(
-                                        Math.toRadians(config.rotationDegrees.toDouble()),
-                                        pageW * 0.20f,
-                                        pageH * 0.42f,
-                                    ),
-                                )
-                                cs.showText(safeText)
+                                cs.setTextMatrix(Matrix.getRotateInstance(rad, tx, ty))
+                                runCatching { cs.showText(safeText) }
                                 cs.endText()
                             }
                             WatermarkPosition.TILED -> {
                                 val rad = Math.toRadians(config.rotationDegrees.toDouble())
                                 val tileSize = (fontSize * 0.55f).coerceIn(12f, 34f)
-                                cs.setFont(PDType1Font.HELVETICA_BOLD, tileSize)
+                                cs.setFont(wmFont, tileSize)
                                 val cols = 2
                                 val rows = 3
                                 for (row in 0 until rows) {
@@ -320,38 +340,43 @@ object DesktopPdfEngine {
                                         val ty = pageH * (0.18f + row * 0.28f)
                                         cs.beginText()
                                         cs.setTextMatrix(Matrix.getRotateInstance(rad, tx, ty))
-                                        cs.showText(safeText)
+                                        runCatching { cs.showText(safeText) }
                                         cs.endText()
                                     }
                                 }
                             }
                             WatermarkPosition.TOP_HEADER -> {
                                 val headerSize = (fontSize * 0.48f).coerceIn(11f, 26f)
-                                cs.setFont(PDType1Font.HELVETICA_BOLD, headerSize)
+                                val fitted = fitSingleLineText(safeText, wmFont, headerSize, (pageW - 64f).coerceAtLeast(40f))
+                                cs.setFont(wmFont, headerSize)
                                 cs.beginText()
-                                cs.newLineAtOffset(32f, pageH - 36f)
-                                cs.showText(safeText)
+                                cs.newLineAtOffset(32f, (pageH - 36f).coerceAtLeast(16f))
+                                runCatching { cs.showText(fitted) }
                                 cs.endText()
                             }
                             WatermarkPosition.BOTTOM_FOOTER -> {
                                 val footerSize = (fontSize * 0.48f).coerceIn(11f, 26f)
-                                cs.setFont(PDType1Font.HELVETICA_BOLD, footerSize)
+                                val fitted = fitSingleLineText(safeText, wmFont, footerSize, (pageW - 64f).coerceAtLeast(40f))
+                                cs.setFont(wmFont, footerSize)
                                 cs.beginText()
                                 cs.newLineAtOffset(32f, 26f)
-                                cs.showText(safeText)
+                                runCatching { cs.showText(fitted) }
                                 cs.endText()
                             }
                         }
                         cs.restoreGraphicsState()
                     }
                     if (config.addPageNumbers) {
+                        val label = "${idx + 1} / $total"
+                        val labelW = runCatching { pageNumFont.getStringWidth(label) / 1000f * 10f }.getOrDefault(28f)
                         cs.beginText()
-                        cs.setFont(PDType1Font.HELVETICA, 10f)
+                        cs.setFont(pageNumFont, 10f)
                         cs.setNonStrokingColor(0.35f, 0.35f, 0.35f)
-                        cs.newLineAtOffset(pageW / 2f - 18f, 24f)
-                        cs.showText("${idx + 1} / $total")
+                        cs.newLineAtOffset(((pageW - labelW) / 2f).coerceAtLeast(12f), 24f)
+                        runCatching { cs.showText(label) }
                         cs.endText()
                     }
+                    cs.restoreGraphicsState()
                 }
             }
             val out = ByteArrayOutputStream()

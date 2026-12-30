@@ -140,7 +140,7 @@ object SpreadsheetEngine {
         val entries = ZipXmlUtils.readZipEntries(inputStream)
         val sharedStrings = parseSharedStrings(entries["xl/sharedStrings.xml"])
         val workbookBytes = entries["xl/workbook.xml"]
-            ?: return SpreadsheetWorkbook(emptyList())
+            ?: throw IllegalArgumentException("Invalid XLSX: missing xl/workbook.xml")
         val relsMap = parseRels(entries["xl/_rels/workbook.xml.rels"])
 
         val wbDoc = ZipXmlUtils.parseXml(workbookBytes)
@@ -178,11 +178,20 @@ object SpreadsheetEngine {
             }
 
             sheet.rows.forEachIndexed { rIdx, rowCells ->
+                if (rowCells is EmptyRowList) return@forEachIndexed
                 val rowEl = doc.createElementNS(SS_NS, "row")
                 rowEl.setAttribute("r", (rIdx + 1).toString())
-                rowCells.forEachIndexed { cIdx, cell ->
-                    if (cell.rawValue.isNotEmpty() || !cell.formula.isNullOrBlank()) {
-                        rowEl.appendChild(buildCellElement(doc, rIdx, cIdx, cell, sheet))
+                if (rowCells is SparseRowList) {
+                    for ((cIdx, cell) in rowCells.entriesSorted()) {
+                        if (cell.rawValue.isNotEmpty() || !cell.formula.isNullOrBlank()) {
+                            rowEl.appendChild(buildCellElement(doc, rIdx, cIdx, cell, sheet))
+                        }
+                    }
+                } else {
+                    rowCells.forEachIndexed { cIdx, cell ->
+                        if (cell.rawValue.isNotEmpty() || !cell.formula.isNullOrBlank()) {
+                            rowEl.appendChild(buildCellElement(doc, rIdx, cIdx, cell, sheet))
+                        }
                     }
                 }
                 if (rowEl.hasChildNodes()) {
@@ -236,6 +245,7 @@ object SpreadsheetEngine {
             c.setAttribute("t", "inlineStr")
             val isEl = doc.createElementNS(SS_NS, "is")
             val t = doc.createElementNS(SS_NS, "t")
+            t.setAttribute("xml:space", "preserve")
             t.textContent = cell.rawValue
             isEl.appendChild(t)
             c.appendChild(isEl)
@@ -305,10 +315,15 @@ object SpreadsheetEngine {
         }
 
         if (maxRow < 0 || maxCol < 0) return emptyList()
+        val colCount = maxCol + 1
+        val byRow = HashMap<Int, MutableMap<Int, CellData>>()
+        for ((coords, cell) in grid) {
+            byRow.getOrPut(coords.first) { HashMap() }[coords.second] = cell
+        }
+        val emptyRow = EmptyRowList(colCount)
         return List(maxRow + 1) { r ->
-            List(maxCol + 1) { c ->
-                grid[r to c] ?: CellData()
-            }
+            val rowMap = byRow[r]
+            if (rowMap == null) emptyRow else SparseRowList(rowMap, colCount)
         }
     }
 
@@ -320,12 +335,36 @@ object SpreadsheetEngine {
     }
 }
 
+private val EMPTY_CELL = CellData()
+
+private class EmptyRowList(override val size: Int) : AbstractList<CellData>() {
+    override fun get(index: Int): CellData {
+        if (index !in 0 until size) throw IndexOutOfBoundsException("Index $index out of bounds for length $size")
+        return EMPTY_CELL
+    }
+}
+
+private class SparseRowList(
+    private val cellsByCol: Map<Int, CellData>,
+    override val size: Int,
+) : AbstractList<CellData>() {
+    override fun get(index: Int): CellData {
+        if (index !in 0 until size) throw IndexOutOfBoundsException("Index $index out of bounds for length $size")
+        return cellsByCol[index] ?: EMPTY_CELL
+    }
+
+    fun entriesSorted(): List<Map.Entry<Int, CellData>> =
+        cellsByCol.entries.sortedBy { it.key }
+}
+
 /**
  * Lightweight on-device spreadsheet formula evaluator.
  * Supports SUM, AVERAGE, MIN, MAX, COUNT, IF, cell references (A1), ranges (A1:B5),
  * and arithmetic expressions (+, -, *, /, parentheses).
  */
 object FormulaEvaluator {
+
+    private class FormulaErrorException(val code: String) : RuntimeException(code)
 
     fun displayValue(cell: CellData, sheet: SheetData, depth: Int = 0): String {
         val formula = cell.formula?.takeIf { it.isNotBlank() } ?: return cell.rawValue
@@ -336,13 +375,27 @@ object FormulaEvaluator {
     fun evaluate(formula: String, sheet: SheetData, depth: Int = 0): String {
         val expr = formula.trim().removePrefix("=")
         if (expr.isEmpty()) return ""
-        return runCatching {
+        val trimmedExpr = expr.trim()
+        val directCoords = SpreadsheetEngine.cellRefToIndices(trimmedExpr)
+        if (directCoords != null) {
+            val disp = displayValue(sheet.cellAt(directCoords.first, directCoords.second), sheet, depth + 1)
+            if (disp == "#REF!" || disp == "#ERR") return disp
+            val num = disp.toDoubleOrNull()
+            return if (num != null) formatNumber(num) else disp
+        }
+        return try {
             val resolved = resolveFunctionsAndRefs(expr, sheet, depth)
             val result = evalArithmetic(resolved)
             formatNumber(result)
-        }.getOrElse {
+        } catch (e: FormulaErrorException) {
+            e.code
+        } catch (_: Exception) {
             // Fallback for string-returning IF(...) or non-numeric formulas
-            evalStringFormula(expr, sheet, depth) ?: "#ERR"
+            try {
+                evalStringFormula(expr, sheet, depth) ?: "#ERR"
+            } catch (e: FormulaErrorException) {
+                e.code
+            }
         }
     }
 
@@ -461,7 +514,9 @@ object FormulaEvaluator {
             val coords = SpreadsheetEngine.cellRefToIndices(match.value)
             if (coords != null) {
                 val cell = sheet.cellAt(coords.first, coords.second)
-                val v = displayValue(cell, sheet, depth + 1).toDoubleOrNull() ?: 0.0
+                val disp = displayValue(cell, sheet, depth + 1)
+                if (disp == "#REF!") throw FormulaErrorException("#REF!")
+                val v = disp.toDoubleOrNull() ?: 0.0
                 v.toString()
             } else {
                 "0"
@@ -542,18 +597,18 @@ object FormulaEvaluator {
                     val cEnd = maxOf(start.second, end.second)
                     for (r in rStart..rEnd) {
                         for (c in cStart..cEnd) {
-                            displayValue(sheet.cellAt(r, c), sheet, depth + 1)
-                                .toDoubleOrNull()
-                                ?.let { result.add(it) }
+                            val disp = displayValue(sheet.cellAt(r, c), sheet, depth + 1)
+                            if (disp == "#REF!") throw FormulaErrorException("#REF!")
+                            disp.toDoubleOrNull()?.let { result.add(it) }
                         }
                     }
                 }
             } else {
                 val coords = SpreadsheetEngine.cellRefToIndices(token)
                 if (coords != null) {
-                    displayValue(sheet.cellAt(coords.first, coords.second), sheet, depth + 1)
-                        .toDoubleOrNull()
-                        ?.let { result.add(it) }
+                    val disp = displayValue(sheet.cellAt(coords.first, coords.second), sheet, depth + 1)
+                    if (disp == "#REF!") throw FormulaErrorException("#REF!")
+                    disp.toDoubleOrNull()?.let { result.add(it) }
                 } else {
                     val direct = token.toDoubleOrNull()
                     if (direct != null) {

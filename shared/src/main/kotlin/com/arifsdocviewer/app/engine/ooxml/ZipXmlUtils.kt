@@ -30,6 +30,9 @@ internal object ZipXmlUtils {
                 entry = zis.nextEntry
             }
         }
+        if (entries.isEmpty()) {
+            throw IllegalArgumentException("File is empty or not a valid ZIP archive.")
+        }
         return entries
     }
 

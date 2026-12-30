@@ -607,7 +607,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "ArifsDocViewer",
+                                text = "Arif's DocuTools",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -663,7 +663,7 @@ fun SettingsScreen(
 
     if (showChangelogDialog) {
         WhatsNewDialog(
-            changelog = AppChangelog.currentRelease,
+            changelog = AppChangelog.currentReleaseFor(com.arifsdocviewer.app.data.AppPlatform.ANDROID),
             onDismiss = { showChangelogDialog = false },
         )
     }

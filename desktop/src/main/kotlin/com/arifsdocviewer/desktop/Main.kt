@@ -62,6 +62,19 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -87,6 +100,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -124,10 +138,15 @@ import com.arifsdocviewer.desktop.data.DesktopSettings
 import com.arifsdocviewer.desktop.data.DesktopSettingsRepository
 import com.arifsdocviewer.desktop.data.DesktopThumbnailCache
 import com.arifsdocviewer.desktop.data.WatchedFolder
+import com.arifsdocviewer.desktop.ui.DesktopActionFeedbackOverlay
+import com.arifsdocviewer.desktop.ui.DesktopActionFeedbackState
 import com.arifsdocviewer.desktop.ui.DesktopAppTheme
 import com.arifsdocviewer.desktop.ui.DesktopCompressionSliderCard
 import com.arifsdocviewer.desktop.ui.DesktopConversionPagePreviewCard
 import com.arifsdocviewer.desktop.ui.DesktopDocxViewerScreen
+import com.arifsdocviewer.desktop.ui.DesktopEmptyDeskCard
+import com.arifsdocviewer.desktop.ui.DesktopQuickStartBanner
+import com.arifsdocviewer.desktop.ui.DesktopWhatsNewDialog
 import com.arifsdocviewer.desktop.ui.DesktopPdfTool
 import com.arifsdocviewer.desktop.ui.DesktopPdfViewerScreen
 import com.arifsdocviewer.desktop.ui.DesktopPptxViewerScreen
@@ -171,7 +190,7 @@ private sealed interface DesktopMenuAction {
 
 fun main(args: Array<String>) {
     System.setProperty("apple.laf.useScreenMenuBar", "true")
-    System.setProperty("apple.awt.application.name", "ArifsDocViewer")
+    System.setProperty("apple.awt.application.name", "Arif's DocuTools")
     application {
         val isMac = remember {
             System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("mac")
@@ -203,7 +222,7 @@ fun main(args: Array<String>) {
         Window(
             onCloseRequest = ::exitApplication,
             state = windowState,
-            title = "ArifsDocViewer",
+            title = "Arif's DocuTools",
             icon = appIcon,
             onKeyEvent = { event ->
                 if (event.type == KeyEventType.KeyDown && (event.isCtrlPressed || event.isMetaPressed) && event.key == Key.O) {
@@ -360,28 +379,57 @@ private fun DesktopRoot(
         }
     }
 
+    var feedbackState by remember { mutableStateOf<DesktopActionFeedbackState>(DesktopActionFeedbackState.Idle) }
+    var viewerCloseRequestNonce by remember { mutableIntStateOf(0) }
+    var pendingPostCloseAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun navigateSafely(action: () -> Unit) {
+        if (currentScreen is DesktopScreen.Viewer) {
+            pendingPostCloseAction = action
+            viewerCloseRequestNonce++
+        } else {
+            action()
+        }
+    }
+
     LaunchedEffect(pendingMenuAction) {
         val action = pendingMenuAction?.second ?: return@LaunchedEffect
         when (action) {
-            DesktopMenuAction.OpenFile -> DesktopFileHelper.pickOpenFile()?.let(::openDocument)
+            DesktopMenuAction.OpenFile -> {
+                DesktopFileHelper.pickOpenFile()?.let { file ->
+                    navigateSafely { openDocument(file) }
+                }
+            }
             DesktopMenuAction.CloseDocument -> {
-                if (currentScreen !is DesktopScreen.Home) currentScreen = DesktopScreen.Home
+                if (currentScreen !is DesktopScreen.Home) {
+                    navigateSafely { currentScreen = DesktopScreen.Home }
+                }
             }
             DesktopMenuAction.CheckUpdates -> {
                 when (val res = AppUpdaterCore.checkForUpdate(UPDATE_VERSION_JSON_URL, AppChangelog.CURRENT_VERSION_CODE)) {
                     is UpdateCheckResult.UpdateAvailable -> availableUpdate = res.info
-                    is UpdateCheckResult.UpToDate -> snackbar.showSnackbar("You're up to date (v${AppChangelog.CURRENT_VERSION_NAME})")
-                    is UpdateCheckResult.Error -> snackbar.showSnackbar(res.message)
+                    is UpdateCheckResult.UpToDate -> {
+                        feedbackState = DesktopActionFeedbackState.Success(
+                            title = "You're up to date (v${AppChangelog.CURRENT_VERSION_NAME})",
+                        )
+                    }
+                    is UpdateCheckResult.Error -> {
+                        feedbackState = DesktopActionFeedbackState.Error(message = res.message)
+                    }
                 }
             }
-            DesktopMenuAction.OpenSettings -> currentScreen = DesktopScreen.Settings
+            DesktopMenuAction.OpenSettings -> navigateSafely { currentScreen = DesktopScreen.Settings }
             DesktopMenuAction.ShowFiles -> {
-                activeTab = DesktopTab.FILES
-                currentScreen = DesktopScreen.Home
+                navigateSafely {
+                    activeTab = DesktopTab.FILES
+                    currentScreen = DesktopScreen.Home
+                }
             }
             DesktopMenuAction.ShowTools -> {
-                activeTab = DesktopTab.TOOLS
-                currentScreen = DesktopScreen.Home
+                navigateSafely {
+                    activeTab = DesktopTab.TOOLS
+                    currentScreen = DesktopScreen.Home
+                }
             }
             DesktopMenuAction.ToggleViewMode -> {
                 settingsRepository.update {
@@ -390,7 +438,7 @@ private fun DesktopRoot(
                 }
             }
             is DesktopMenuAction.LaunchTool -> {
-                currentScreen = DesktopScreen.ToolFlow(action.tool)
+                navigateSafely { currentScreen = DesktopScreen.ToolFlow(action.tool) }
             }
         }
     }
@@ -416,181 +464,272 @@ private fun DesktopRoot(
         DocumentSorter.sort(merged.values.toList(), settings.fileSortField, settings.sortAscending)
     }
 
+    var showWhatsNew by remember(settings.lastSeenVersionCode) {
+        mutableStateOf(settings.lastSeenVersionCode < AppChangelog.CURRENT_VERSION_CODE)
+    }
+
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-        when (val screen = currentScreen) {
-            DesktopScreen.Home -> {
-                Scaffold(
-                    snackbarHost = { SnackbarHost(snackbar) },
-                    topBar = {
-                        TopAppBar(
-                            title = {
-                                Text(
-                                    if (activeTab == DesktopTab.FILES) "ArifsDocViewer" else "PDF Tools",
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            },
-                            actions = {
-                                if (activeTab == DesktopTab.FILES) {
-                                    var showSortMenu by remember { mutableStateOf(false) }
-                                    IconButton(onClick = { syncNonce++ }) {
-                                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh folders")
-                                    }
-                                    IconButton(onClick = {
-                                        val next = if (settings.filesViewMode == FilesViewMode.LIST) FilesViewMode.THUMBNAIL else FilesViewMode.LIST
-                                        settingsRepository.update { it.copy(filesViewMode = next) }
-                                    }) {
-                                        Icon(
-                                            if (settings.filesViewMode == FilesViewMode.LIST) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
-                                            contentDescription = "Toggle view",
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedContent(
+                targetState = currentScreen,
+                transitionSpec = {
+                    if (!settings.motionEnabled) {
+                        fadeIn(tween(60)) togetherWith fadeOut(tween(40))
+                    } else if (targetState is DesktopScreen.Home) {
+                        (fadeIn(tween(220)) + slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { -it / 10 }) togetherWith
+                            (fadeOut(tween(180)) + slideOutHorizontally { it / 8 })
+                    } else {
+                        (fadeIn(tween(240)) + slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it / 8 }) togetherWith
+                            (fadeOut(tween(180)) + slideOutHorizontally { -it / 10 })
+                    }
+                },
+                label = "desktop_screen_transition",
+            ) { screen ->
+                when (screen) {
+                    DesktopScreen.Home -> {
+                        Scaffold(
+                            snackbarHost = { SnackbarHost(snackbar) },
+                            topBar = {
+                                TopAppBar(
+                                    title = {
+                                        Text(
+                                            if (activeTab == DesktopTab.FILES) "Arif's DocuTools" else "PDF Tools",
+                                            fontWeight = FontWeight.SemiBold,
                                         )
-                                    }
-                                    Box {
-                                        IconButton(onClick = { showSortMenu = true }) {
-                                            Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort")
-                                        }
-                                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                                            FileSortField.entries.forEach { field ->
-                                                DropdownMenuItem(
-                                                    text = { Text(field.label) },
-                                                    trailingIcon = if (settings.fileSortField == field) {
-                                                        { Icon(Icons.Outlined.Check, null) }
-                                                    } else null,
-                                                    onClick = {
-                                                        showSortMenu = false
-                                                        val asc = if (settings.fileSortField == field) !settings.sortAscending else field.defaultAscending
-                                                        settingsRepository.update { it.copy(fileSortField = field, sortAscending = asc) }
-                                                    },
+                                    },
+                                    actions = {
+                                        if (activeTab == DesktopTab.FILES) {
+                                            var showSortMenu by remember { mutableStateOf(false) }
+                                            IconButton(onClick = { syncNonce++ }) {
+                                                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh folders")
+                                            }
+                                            IconButton(onClick = {
+                                                val next = if (settings.filesViewMode == FilesViewMode.LIST) FilesViewMode.THUMBNAIL else FilesViewMode.LIST
+                                                settingsRepository.update { it.copy(filesViewMode = next) }
+                                            }) {
+                                                Icon(
+                                                    if (settings.filesViewMode == FilesViewMode.LIST) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
+                                                    contentDescription = "Toggle view",
                                                 )
                                             }
-                                        }
-                                    }
-                                }
-                                IconButton(onClick = { currentScreen = DesktopScreen.Settings }) {
-                                    Icon(Icons.Outlined.Settings, contentDescription = "Settings")
-                                }
-                            },
-                        )
-                    },
-                    floatingActionButton = {
-                        if (activeTab == DesktopTab.FILES) {
-                            FloatingActionButton(onClick = {
-                                scope.launch { DesktopFileHelper.pickOpenFile()?.let(::openDocument) }
-                            }) {
-                                Icon(Icons.Outlined.FolderOpen, contentDescription = "Open file")
-                            }
-                        }
-                    },
-                ) { innerPadding ->
-                    Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                        NavigationRail {
-                            NavigationRailItem(
-                                selected = activeTab == DesktopTab.FILES,
-                                onClick = { activeTab = DesktopTab.FILES },
-                                icon = { Icon(Icons.Outlined.Folder, null) },
-                                label = { Text("Files") },
-                            )
-                            NavigationRailItem(
-                                selected = activeTab == DesktopTab.TOOLS,
-                                onClick = { activeTab = DesktopTab.TOOLS },
-                                icon = { Icon(Icons.Outlined.Build, null) },
-                                label = { Text("Tools") },
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                            if (activeTab == DesktopTab.FILES) {
-                                DesktopFilesContent(
-                                    docs = allDocs,
-                                    viewMode = settings.filesViewMode,
-                                    onOpen = { doc -> openDocument(File(doc.uriString)) },
-                                    onTogglePin = { doc -> recentsRepository.togglePin(doc) },
-                                    onRevealInFolder = { doc -> DesktopFileHelper.openInOsExplorer(File(doc.uriString)) },
-                                    onDelete = { doc ->
-                                        val f = File(doc.uriString)
-                                        if (!f.exists() || f.delete()) {
-                                            recentsRepository.removeRecent(doc.uriString)
-                                            syncNonce++
-                                        } else {
-                                            scope.launch {
-                                                snackbar.showSnackbar("Could not delete \"${doc.displayName}\"")
+                                            Box {
+                                                IconButton(onClick = { showSortMenu = true }) {
+                                                    Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort")
+                                                }
+                                                DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                                                    FileSortField.entries.forEach { field ->
+                                                        DropdownMenuItem(
+                                                            text = { Text(field.label) },
+                                                            trailingIcon = if (settings.fileSortField == field) {
+                                                                { Icon(Icons.Outlined.Check, null) }
+                                                            } else null,
+                                                            onClick = {
+                                                                showSortMenu = false
+                                                                val asc = if (settings.fileSortField == field) !settings.sortAscending else field.defaultAscending
+                                                                settingsRepository.update { it.copy(fileSortField = field, sortAscending = asc) }
+                                                            },
+                                                        )
+                                                    }
+                                                }
                                             }
+                                        }
+                                        IconButton(onClick = { currentScreen = DesktopScreen.Settings }) {
+                                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                                         }
                                     },
                                 )
-                            } else {
-                                DesktopToolsGrid(onSelectTool = { tool -> currentScreen = DesktopScreen.ToolFlow(tool) })
+                            },
+                            floatingActionButton = {
+                                if (activeTab == DesktopTab.FILES) {
+                                    FloatingActionButton(onClick = {
+                                        scope.launch { DesktopFileHelper.pickOpenFile()?.let(::openDocument) }
+                                    }) {
+                                        Icon(Icons.Outlined.FolderOpen, contentDescription = "Open file")
+                                    }
+                                }
+                            },
+                        ) { innerPadding ->
+                            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                                NavigationRail {
+                                    NavigationRailItem(
+                                        selected = activeTab == DesktopTab.FILES,
+                                        onClick = { activeTab = DesktopTab.FILES },
+                                        icon = { Icon(Icons.Outlined.Folder, null) },
+                                        label = { Text("Files") },
+                                    )
+                                    NavigationRailItem(
+                                        selected = activeTab == DesktopTab.TOOLS,
+                                        onClick = { activeTab = DesktopTab.TOOLS },
+                                        icon = { Icon(Icons.Outlined.Build, null) },
+                                        label = { Text("Tools") },
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                                    AnimatedContent(
+                                        targetState = activeTab,
+                                        transitionSpec = {
+                                            if (!settings.motionEnabled) {
+                                                fadeIn(tween(60)) togetherWith fadeOut(tween(40))
+                                            } else {
+                                                fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+                                            }
+                                        },
+                                        label = "desktop_tab_transition",
+                                    ) { tab ->
+                                        if (tab == DesktopTab.FILES) {
+                                            DesktopFilesContent(
+                                                docs = allDocs,
+                                                viewMode = settings.filesViewMode,
+                                                motionEnabled = settings.motionEnabled,
+                                                showQuickStartTip = !settings.hasSeenQuickStartTip,
+                                                onDismissQuickStartTip = {
+                                                    settingsRepository.update { it.copy(hasSeenQuickStartTip = true) }
+                                                },
+                                                onOpenFileDialog = {
+                                                    scope.launch { DesktopFileHelper.pickOpenFile()?.let(::openDocument) }
+                                                },
+                                                onOpenTools = { activeTab = DesktopTab.TOOLS },
+                                                onOpen = { doc -> openDocument(File(doc.uriString)) },
+                                                onTogglePin = { doc -> recentsRepository.togglePin(doc) },
+                                                onRevealInFolder = { doc -> DesktopFileHelper.openInOsExplorer(File(doc.uriString)) },
+                                                onDelete = { doc ->
+                                                    val f = File(doc.uriString)
+                                                    if (!f.exists() || f.delete()) {
+                                                        recentsRepository.removeRecent(doc.uriString)
+                                                        syncNonce++
+                                                        feedbackState = DesktopActionFeedbackState.Success(
+                                                            title = "Removed \"${doc.displayName}\"",
+                                                        )
+                                                    } else {
+                                                        feedbackState = DesktopActionFeedbackState.Error(
+                                                            message = "Could not delete \"${doc.displayName}\"",
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        } else {
+                                            DesktopToolsGrid(onSelectTool = { tool -> currentScreen = DesktopScreen.ToolFlow(tool) })
+                                        }
+                                    }
+                                }
                             }
                         }
+                    }
+
+                    DesktopScreen.Settings -> {
+                        DesktopSettingsScreen(
+                            settings = settings,
+                            settingsRepository = settingsRepository,
+                            onUpdateFound = { availableUpdate = it },
+                            onNavigateBack = { currentScreen = DesktopScreen.Home },
+                        )
+                    }
+
+                    is DesktopScreen.Viewer -> {
+                        val close: () -> Unit = {
+                            val next = pendingPostCloseAction
+                            pendingPostCloseAction = null
+                            if (next != null) next() else currentScreen = DesktopScreen.Home
+                        }
+                        val onCloseCancelled: () -> Unit = {
+                            pendingPostCloseAction = null
+                        }
+                        val onSaved: (File) -> Unit = { saved ->
+                            recentsRepository.recordOpened(saved)
+                            syncNonce++
+                            feedbackState = DesktopActionFeedbackState.Success(
+                                title = "Saved ${saved.name}",
+                                subtitle = saved.parent.orEmpty(),
+                                file = saved,
+                            )
+                        }
+                        when (screen.type) {
+                            DocumentType.PDF, DocumentType.UNKNOWN -> DesktopPdfViewerScreen(
+                                file = screen.file,
+                                settings = settings,
+                                settingsRepository = settingsRepository,
+                                initialPageIndex = screen.initialPage,
+                                onPageChanged = { p ->
+                                    if (settings.rememberLastPage) recentsRepository.updateLastPage(screen.file.absolutePath, p)
+                                },
+                                onDocumentSaved = onSaved,
+                                onNavigateBack = close,
+                                closeRequestNonce = viewerCloseRequestNonce,
+                                onCloseCancelled = onCloseCancelled,
+                            )
+                            DocumentType.DOCX -> DesktopDocxViewerScreen(
+                                file = screen.file,
+                                onDocumentSaved = onSaved,
+                                onNavigateBack = close,
+                                closeRequestNonce = viewerCloseRequestNonce,
+                                onCloseCancelled = onCloseCancelled,
+                            )
+                            DocumentType.XLSX -> DesktopSpreadsheetViewerScreen(
+                                file = screen.file,
+                                isCsv = false,
+                                onDocumentSaved = onSaved,
+                                onNavigateBack = close,
+                                closeRequestNonce = viewerCloseRequestNonce,
+                                onCloseCancelled = onCloseCancelled,
+                            )
+                            DocumentType.CSV -> DesktopSpreadsheetViewerScreen(
+                                file = screen.file,
+                                isCsv = true,
+                                onDocumentSaved = onSaved,
+                                onNavigateBack = close,
+                                closeRequestNonce = viewerCloseRequestNonce,
+                                onCloseCancelled = onCloseCancelled,
+                            )
+                            DocumentType.PPTX -> DesktopPptxViewerScreen(
+                                file = screen.file,
+                                onDocumentSaved = onSaved,
+                                onNavigateBack = close,
+                                closeRequestNonce = viewerCloseRequestNonce,
+                                onCloseCancelled = onCloseCancelled,
+                            )
+                        }
+                    }
+
+                    is DesktopScreen.ToolFlow -> {
+                        DesktopToolFlowScreen(
+                            tool = screen.tool,
+                            recentDocs = allDocs,
+                            settings = settings,
+                            initialSelectedFiles = screen.files,
+                            onOpenGeneratedPdf = { f ->
+                                recentsRepository.recordOpened(f)
+                                syncNonce++
+                                feedbackState = DesktopActionFeedbackState.Success(
+                                    title = "Created ${f.name}",
+                                    subtitle = f.parent.orEmpty(),
+                                    file = f,
+                                )
+                                currentScreen = DesktopScreen.Viewer(f, DocumentType.PDF, 0)
+                            },
+                            onNavigateBack = { currentScreen = DesktopScreen.Home },
+                        )
                     }
                 }
             }
 
-            DesktopScreen.Settings -> {
-                DesktopSettingsScreen(
-                    settings = settings,
-                    settingsRepository = settingsRepository,
-                    onUpdateFound = { availableUpdate = it },
-                    onNavigateBack = { currentScreen = DesktopScreen.Home },
-                )
-            }
-
-            is DesktopScreen.Viewer -> {
-                val close: () -> Unit = { currentScreen = DesktopScreen.Home }
-                val onSaved: (File) -> Unit = { saved ->
-                    recentsRepository.recordOpened(saved)
-                    syncNonce++
-                }
-                when (screen.type) {
-                    DocumentType.PDF, DocumentType.UNKNOWN -> DesktopPdfViewerScreen(
-                        file = screen.file,
-                        settings = settings,
-                        settingsRepository = settingsRepository,
-                        initialPageIndex = screen.initialPage,
-                        onPageChanged = { p ->
-                            if (settings.rememberLastPage) recentsRepository.updateLastPage(screen.file.absolutePath, p)
-                        },
-                        onDocumentSaved = onSaved,
-                        onNavigateBack = close,
-                    )
-                    DocumentType.DOCX -> DesktopDocxViewerScreen(
-                        file = screen.file,
-                        onDocumentSaved = onSaved,
-                        onNavigateBack = close,
-                    )
-                    DocumentType.XLSX -> DesktopSpreadsheetViewerScreen(
-                        file = screen.file,
-                        isCsv = false,
-                        onDocumentSaved = onSaved,
-                        onNavigateBack = close,
-                    )
-                    DocumentType.CSV -> DesktopSpreadsheetViewerScreen(
-                        file = screen.file,
-                        isCsv = true,
-                        onDocumentSaved = onSaved,
-                        onNavigateBack = close,
-                    )
-                    DocumentType.PPTX -> DesktopPptxViewerScreen(
-                        file = screen.file,
-                        onDocumentSaved = onSaved,
-                        onNavigateBack = close,
-                    )
-                }
-            }
-
-            is DesktopScreen.ToolFlow -> {
-                DesktopToolFlowScreen(
-                    tool = screen.tool,
-                    recentDocs = allDocs,
-                    settings = settings,
-                    initialSelectedFiles = screen.files,
-                    onOpenGeneratedPdf = { f ->
-                        recentsRepository.recordOpened(f)
-                        syncNonce++
-                        currentScreen = DesktopScreen.Viewer(f, DocumentType.PDF, 0)
-                    },
-                    onNavigateBack = { currentScreen = DesktopScreen.Home },
-                )
-            }
+            DesktopActionFeedbackOverlay(
+                state = feedbackState,
+                motionEnabled = settings.motionEnabled,
+                onDismiss = { feedbackState = DesktopActionFeedbackState.Idle },
+                onOpenFile = ::openDocument,
+                onRevealInFolder = { DesktopFileHelper.openInOsExplorer(it) },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
+    }
+
+    if (showWhatsNew) {
+        DesktopWhatsNewDialog(
+            onDismiss = {
+                showWhatsNew = false
+                settingsRepository.update { it.copy(lastSeenVersionCode = AppChangelog.CURRENT_VERSION_CODE) }
+            },
+        )
     }
 
     availableUpdate?.let { remote ->
@@ -723,15 +862,15 @@ private fun selectDesktopInstaller(remote: RemoteVersionInfo): Pair<String, Stri
                 ?: remote.windowsExeUrl?.takeIf { it.isNotBlank() }
                 ?: return null
             val name = if (url.endsWith(".exe", ignoreCase = true)) {
-                "ArifsDocViewer-windows.exe"
+                "Arif's DocuTools-windows.exe"
             } else {
-                "ArifsDocViewer-windows.msi"
+                "Arif's DocuTools-windows.msi"
             }
             url to name
         }
         os.contains("mac") -> {
             val url = remote.macDmgUrl?.takeIf { it.isNotBlank() } ?: return null
-            url to "ArifsDocViewer-macos.dmg"
+            url to "Arif's DocuTools-macos.dmg"
         }
         else -> null
     }
@@ -741,6 +880,11 @@ private fun selectDesktopInstaller(remote: RemoteVersionInfo): Pair<String, Stri
 private fun DesktopFilesContent(
     docs: List<RecentDocument>,
     viewMode: FilesViewMode,
+    motionEnabled: Boolean,
+    showQuickStartTip: Boolean,
+    onDismissQuickStartTip: () -> Unit,
+    onOpenFileDialog: () -> Unit,
+    onOpenTools: () -> Unit,
     onOpen: (RecentDocument) -> Unit,
     onTogglePin: (RecentDocument) -> Unit,
     onRevealInFolder: (RecentDocument) -> Unit,
@@ -749,33 +893,43 @@ private fun DesktopFilesContent(
     var pendingDelete by remember { mutableStateOf<RecentDocument?>(null) }
 
     if (docs.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
-                Text("Drop a PDF, Word, Excel, or PowerPoint file here", style = MaterialTheme.typography.titleMedium)
-                Text("Or click the folder button below to browse files.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    } else if (viewMode == FilesViewMode.THUMBNAIL) {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(200.dp),
-            contentPadding = PaddingValues(20.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        DesktopEmptyDeskCard(
+            onOpenFile = onOpenFileDialog,
+            onOpenTools = onOpenTools,
             modifier = Modifier.fillMaxSize(),
-        ) {
-            items(docs, key = { it.uriString }) { doc ->
-                DesktopDocCard(doc, onOpen, onTogglePin, onRevealInFolder, { pendingDelete = doc })
-            }
-        }
+        )
     } else {
-        LazyColumn(
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            items(docs, key = { it.uriString }) { doc ->
-                DesktopDocRow(doc, onOpen, onTogglePin, onRevealInFolder, { pendingDelete = doc })
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (showQuickStartTip) {
+                DesktopQuickStartBanner(
+                    onOpenFile = onOpenFileDialog,
+                    onOpenTools = onOpenTools,
+                    onDismiss = onDismissQuickStartTip,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp),
+                )
+            }
+            if (viewMode == FilesViewMode.THUMBNAIL) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(200.dp),
+                    contentPadding = PaddingValues(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    items(docs, key = { it.uriString }) { doc ->
+                        DesktopDocCard(doc, motionEnabled, onOpen, onTogglePin, onRevealInFolder, { pendingDelete = doc })
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    items(docs, key = { it.uriString }) { doc ->
+                        DesktopDocRow(doc, motionEnabled, onOpen, onTogglePin, onRevealInFolder, { pendingDelete = doc })
+                    }
+                }
             }
         }
     }
@@ -784,7 +938,7 @@ private fun DesktopFilesContent(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Delete File?") },
-            text = { Text("Permanently delete \"${doc.displayName}\" from disk?") },
+            text = { Text("Permanently delete \"${doc.displayName}\" from your device? This cannot be undone.") },
             confirmButton = {
                 Button(onClick = {
                     pendingDelete = null
@@ -801,12 +955,20 @@ private fun DesktopFilesContent(
 @Composable
 private fun DesktopDocRow(
     doc: RecentDocument,
+    motionEnabled: Boolean,
     onOpen: (RecentDocument) -> Unit,
     onTogglePin: (RecentDocument) -> Unit,
     onRevealInFolder: (RecentDocument) -> Unit,
     onDelete: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (hovered && motionEnabled) 1.008f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "row_hover_scale",
+    )
     val pdfThumb by produceState<ImageBitmap?>(null, doc.uriString, doc.type) {
         if (doc.type == DocumentType.PDF) {
             value = DesktopThumbnailCache.getOrRenderPdfPage1(File(doc.uriString))
@@ -814,7 +976,11 @@ private fun DesktopDocRow(
     }
     Card(
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().clickable { onOpen(doc) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .hoverable(interactionSource)
+            .clickable(interactionSource = interactionSource, indication = null) { onOpen(doc) },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(14.dp)) {
             Box(
@@ -864,18 +1030,33 @@ private fun DesktopDocRow(
 @Composable
 private fun DesktopDocCard(
     doc: RecentDocument,
+    motionEnabled: Boolean,
     onOpen: (RecentDocument) -> Unit,
     onTogglePin: (RecentDocument) -> Unit,
     onRevealInFolder: (RecentDocument) -> Unit,
     onDelete: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (hovered && motionEnabled) 1.02f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "card_hover_scale",
+    )
     val pdfThumb by produceState<ImageBitmap?>(null, doc.uriString, doc.type) {
         if (doc.type == DocumentType.PDF) {
             value = DesktopThumbnailCache.getOrRenderPdfPage1(File(doc.uriString))
         }
     }
-    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { onOpen(doc) }) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .hoverable(interactionSource)
+            .clickable(interactionSource = interactionSource, indication = null) { onOpen(doc) },
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Badge { Text(doc.type.shortBadge) }
@@ -1043,10 +1224,10 @@ private fun DesktopSettingsScreen(
                 Card(Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Watched Folders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Linked Folders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             OutlinedButton(onClick = {
                                 scope.launch {
-                                    val dir = DesktopFileHelper.pickFolder("Add Watched Folder") ?: return@launch
+                                    val dir = DesktopFileHelper.pickFolder("Link a Folder") ?: return@launch
                                     val folder = WatchedFolder(dir.absolutePath, dir.name.ifBlank { dir.absolutePath })
                                     settingsRepository.update {
                                         if (it.watchedFolders.any { w -> w.path == folder.path }) it
@@ -1061,7 +1242,7 @@ private fun DesktopSettingsScreen(
                         }
                         if (settings.watchedFolders.isEmpty()) {
                             Text(
-                                "No folders linked. Open files directly or add a folder here if you want it indexed.",
+                                "No folders linked yet. You can open files anytime, or link a folder here to keep its documents handy.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1084,7 +1265,7 @@ private fun DesktopSettingsScreen(
                 Card(Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
                         Text("About & Updates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text("ArifsDocViewer v${AppChangelog.CURRENT_VERSION_NAME} (build ${AppChangelog.CURRENT_VERSION_CODE})")
+                        Text("Arif's DocuTools v${AppChangelog.CURRENT_VERSION_NAME} (build ${AppChangelog.CURRENT_VERSION_CODE})")
                         OutlinedButton(
                             enabled = !isChecking,
                             onClick = {

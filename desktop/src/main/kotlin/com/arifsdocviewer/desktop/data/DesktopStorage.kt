@@ -71,6 +71,8 @@ data class DesktopSettings(
     val defaultSaveFolder: String? = null,
     val watchedFolders: List<WatchedFolder> = emptyList(),
     val savedSignatureJson: String? = null,
+    val hasSeenQuickStartTip: Boolean = false,
+    val lastSeenVersionCode: Int = 0,
 )
 
 object DesktopAppDirs {
@@ -129,6 +131,8 @@ class DesktopSettingsRepository {
             defaultSaveFolder = props.getProperty("defaultSaveFolder")?.takeIf { it.isNotBlank() },
             watchedFolders = folders,
             savedSignatureJson = props.getProperty("savedSignatureJson")?.takeIf { it.isNotBlank() },
+            hasSeenQuickStartTip = props.getProperty("hasSeenQuickStartTip")?.toBooleanStrictOrNull() ?: false,
+            lastSeenVersionCode = props.getProperty("lastSeenVersionCode")?.toIntOrNull() ?: 0,
         )
     }
 
@@ -155,6 +159,8 @@ class DesktopSettingsRepository {
             setProperty("defaultSaveFolder", s.defaultSaveFolder.orEmpty())
             setProperty("watchedFolders", s.watchedFolders.joinToString("|") { it.path })
             setProperty("savedSignatureJson", s.savedSignatureJson.orEmpty())
+            setProperty("hasSeenQuickStartTip", s.hasSeenQuickStartTip.toString())
+            setProperty("lastSeenVersionCode", s.lastSeenVersionCode.toString())
         }
         runCatching { file.outputStream().use { props.store(it, "ArifsDocViewer Desktop Settings") } }
     }

@@ -1,8 +1,15 @@
 package com.arifsdocviewer.app.data
 
+enum class AppPlatform {
+    ALL,
+    ANDROID,
+    DESKTOP,
+}
+
 data class ChangelogItem(
     val title: String,
     val detail: String,
+    val platform: AppPlatform = AppPlatform.ALL,
 )
 
 data class ReleaseChangelog(
@@ -19,10 +26,49 @@ data class ReleaseChangelog(
  */
 object AppChangelog {
 
-    const val CURRENT_VERSION_CODE = 42
-    const val CURRENT_VERSION_NAME = "4.0.2"
+    const val CURRENT_VERSION_CODE = 50
+    const val CURRENT_VERSION_NAME = "5.0"
 
     val allReleases: List<ReleaseChangelog> = listOf(
+        ReleaseChangelog(
+            versionCode = 50,
+            versionName = "5.0",
+            headline = "Welcome to Arif's DocuTools v5.0",
+            items = listOf(
+                ChangelogItem(
+                    title = "Renamed to Arif's DocuTools",
+                    detail = "Updated the app name while keeping all your existing files, settings, and in-app updates intact.",
+                ),
+                ChangelogItem(
+                    title = "True MS Word Page-Layout Viewer",
+                    detail = "Word (.docx) documents now render on white paper pages with margins, text colors, highlights, bold/italic/underline/strikethrough, alignments, styled tables, and pinch-to-zoom — plus an Edit toggle.",
+                ),
+                ChangelogItem(
+                    title = "True PowerPoint Slide Canvas Viewer",
+                    detail = "PowerPoint (.pptx) decks now render at their exact 16:9 / 4:3 slide aspect ratio with positioned text boxes, shape fills, slide backgrounds, and images — plus an Edit Slide toggle.",
+                ),
+            ),
+        ),
+        ReleaseChangelog(
+            versionCode = 43,
+            versionName = "4.1",
+            headline = "A Warmer, Smoother v4.1",
+            items = listOf(
+                ChangelogItem(
+                    title = "Material Expressive Motion & Polish",
+                    detail = "Added smooth spring screen and tab transitions, hover/press micro-interactions, skeleton loading states, animated action feedback overlays, and What's New.",
+                    platform = AppPlatform.DESKTOP,
+                ),
+                ChangelogItem(
+                    title = "Friendly Empty States & Quick-Start Tips",
+                    detail = "Redesigned empty screens with warm illustrations, drag-and-drop guidance, and a dismissible Quick-Start tip strip so anyone can jump right in.",
+                ),
+                ChangelogItem(
+                    title = "Guided 2-Step PDF Tools & Plain-Language Hints",
+                    detail = "Added a clear Step 1 / Step 2 progress bar in PDF Tools, everyday-friendly labels and examples, and post-save quick actions.",
+                ),
+            ),
+        ),
         ReleaseChangelog(
             versionCode = 42,
             versionName = "4.0.2",
@@ -31,21 +77,29 @@ object AppChangelog {
                 ChangelogItem(
                     title = "Unified App Icon & Smaller Desktop Installers",
                     detail = "Matched the macOS and Windows app icons to the mobile icon and trimmed unused runtime modules to significantly reduce desktop installer size.",
+                    platform = AppPlatform.DESKTOP,
                 ),
                 ChangelogItem(
                     title = "macOS Menu Bar, Desktop Thumbnails & Shared Previews",
-                    detail = "Added native macOS menu bar shortcuts (File, View, Tools), PDF Page 1 thumbnail previews on Desktop, shared conversion & compression preview controls across platforms, filtered out hidden system files, and stopped automatic Downloads scanning on Desktop.",
+                    detail = "Added native macOS menu bar shortcuts (File, View, Tools), PDF Page 1 thumbnail previews on Desktop, shared conversion & compression preview controls, and stopped automatic Downloads scanning on Desktop.",
+                    platform = AppPlatform.DESKTOP,
+                ),
+                ChangelogItem(
+                    title = "Hidden System File Filtering",
+                    detail = "Filtered out hidden files, dotfiles, and AppleDouble metadata when scanning folders.",
+                    platform = AppPlatform.ANDROID,
                 ),
             ),
         ),
         ReleaseChangelog(
             versionCode = 41,
             versionName = "4.0.1",
-            headline = "Bug fixes & Desktop OTA in v4.0.1",
+            headline = "Bug fixes in v4.0.1",
             items = listOf(
                 ChangelogItem(
                     title = "Desktop In-App Updates & File Dialog Fix",
                     detail = "Fixed macOS and Windows file/folder picker dialogs crashing on the UI thread, added Organize Pages controls, and added automatic in-app installer downloads (.dmg, .msi, .exe) with live progress.",
+                    platform = AppPlatform.DESKTOP,
                 ),
                 ChangelogItem(
                     title = "PDF Viewer, Annotations & Tools Reliability",
@@ -64,11 +118,12 @@ object AppChangelog {
             items = listOf(
                 ChangelogItem(
                     title = "macOS & Windows Desktop Apps",
-                    detail = "ArifsDocViewer now runs natively on macOS (.dmg) and Windows (.msi / .exe) with full PDF, Word, Excel/CSV, and PowerPoint viewing, editing, annotations, PDF tools, and drag-and-drop support.",
+                    detail = "Now runs natively on macOS (.dmg) and Windows (.msi / .exe) with full PDF, Word, Excel/CSV, and PowerPoint viewing, editing, annotations, PDF tools, and drag-and-drop support.",
+                    platform = AppPlatform.DESKTOP,
                 ),
                 ChangelogItem(
                     title = "Shared Multi-Platform Core",
-                    detail = "Unified Office document engines, PDF page math, and self-hosted update checking across Android, macOS, and Windows.",
+                    detail = "Unified Office document engines, PDF page math, and self-hosted update checking.",
                 ),
             ),
         ),
@@ -201,6 +256,14 @@ object AppChangelog {
 
     val currentRelease: ReleaseChangelog
         get() = allReleases.first()
+
+    fun releasesFor(platform: AppPlatform): List<ReleaseChangelog> = allReleases.mapNotNull { rel ->
+        val filtered = rel.items.filter { it.platform == AppPlatform.ALL || it.platform == platform }
+        if (filtered.isEmpty()) null else rel.copy(items = filtered)
+    }
+
+    fun currentReleaseFor(platform: AppPlatform): ReleaseChangelog =
+        releasesFor(platform).firstOrNull() ?: currentRelease
 
     fun shouldShowOnLaunch(
         lastSeenVersionCode: Int,

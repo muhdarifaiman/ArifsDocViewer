@@ -410,33 +410,48 @@ fun SpreadsheetViewerScreen(
                 )
                 else -> {
                     val wb = workbook ?: return@Box
-                    val safeSheetIdx = activeSheetIndex.coerceIn(0, wb.sheets.lastIndex.coerceAtLeast(0))
+                    if (wb.sheets.isEmpty()) {
+                        Text(
+                            text = "No sheets found in this spreadsheet.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        )
+                        return@Box
+                    }
+                    val safeSheetIdx = activeSheetIndex.coerceIn(0, wb.sheets.lastIndex)
                     val activeSheet = wb.sheets.getOrNull(safeSheetIdx)
                     val hScroll = rememberScrollState()
                     val vListState = rememberLazyListState()
                     val density = LocalDensity.current
 
-                    val matchingCells = remember(activeSheet, searchQuery) {
-                        if (activeSheet == null || searchQuery.isBlank()) emptyList()
-                        else buildList {
-                            val cols = activeSheet.colCount.coerceAtLeast(1)
-                            activeSheet.rows.forEachIndexed { rIdx, row ->
-                                for (cIdx in 0 until cols) {
-                                    val cell = row.getOrNull(cIdx) ?: CellData()
-                                    val display = FormulaEvaluator.displayValue(cell, activeSheet)
-                                    if (display.contains(searchQuery, ignoreCase = true)) {
-                                        add(rIdx to cIdx)
+                    var matchingCells by remember { mutableStateOf<List<Pair<Int, Int>>>(emptyList()) }
+
+                    LaunchedEffect(activeSheet, searchQuery) {
+                        if (activeSheet == null || searchQuery.isBlank()) {
+                            matchingCells = emptyList()
+                            matchCursor = 0
+                            return@LaunchedEffect
+                        }
+                        delay(180L)
+                        val computed = withContext(Dispatchers.Default) {
+                            buildList {
+                                val cols = activeSheet.colCount.coerceAtLeast(1)
+                                activeSheet.rows.forEachIndexed { rIdx, row ->
+                                    for (cIdx in 0 until cols) {
+                                        val cell = row.getOrNull(cIdx) ?: CellData()
+                                        val display = FormulaEvaluator.displayValue(cell, activeSheet)
+                                        if (display.contains(searchQuery, ignoreCase = true)) {
+                                            add(rIdx to cIdx)
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-
-                    LaunchedEffect(searchQuery, matchingCells) {
-                        if (searchQuery.isNotBlank() && matchingCells.isNotEmpty()) {
-                            val targetIdx = matchCursor.coerceIn(0, matchingCells.lastIndex)
+                        matchingCells = computed
+                        if (computed.isNotEmpty()) {
+                            val targetIdx = matchCursor.coerceIn(0, computed.lastIndex)
                             matchCursor = targetIdx
-                            val (r, c) = matchingCells[targetIdx]
+                            val (r, c) = computed[targetIdx]
                             vListState.animateScrollToItem(r)
                             val targetX = with(density) { (c * 116).dp.roundToPx() }
                             hScroll.animateScrollTo(targetX)

@@ -103,6 +103,7 @@ fun PptxViewerScreen(
     val feedback = rememberActionFeedbackState()
 
     var originalBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var slideAspectRatio by remember { mutableStateOf(16f / 9f) }
     var slides by remember { mutableStateOf<List<SlideData>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -121,6 +122,7 @@ fun PptxViewerScreen(
         errorMessage = null
         isPermissionError = false
         originalBytes = null
+        slideAspectRatio = 16f / 9f
         slides = emptyList()
         isEditMode = false
         showNotes = false
@@ -133,6 +135,7 @@ fun PptxViewerScreen(
             val bytes = SafFileHelper.readBytes(context, uri)
             val parsed = withContext(Dispatchers.Default) { PptxEngine.parse(bytes) }
             originalBytes = bytes
+            slideAspectRatio = parsed.aspectRatio
             slides = parsed.slides
         } catch (e: Exception) {
             isPermissionError = SafFileHelper.isPermissionDeniedError(e)
@@ -161,6 +164,15 @@ fun PptxViewerScreen(
                 val ok = SafFileHelper.writeBytes(context, destUri, out)
                 if (ok) {
                     originalBytes = out
+                    if (slides.any { it.notesPath == null && it.speakerNotes.isNotBlank() }) {
+                        val reparsedNotes = withContext(Dispatchers.Default) {
+                            PptxEngine.parse(out).slides.associate { it.slideId to it.notesPath }
+                        }
+                        slides = slides.map { s ->
+                            val newNotesPath = reparsedNotes[s.slideId]
+                            if (s.notesPath == null && newNotesPath != null) s.copy(notesPath = newNotesPath) else s
+                        }
+                    }
                     hasUnsavedChanges = false
                     onDocumentSaved(destUri)
                     feedback.showSaved("Saved copy")
@@ -212,6 +224,15 @@ fun PptxViewerScreen(
             val ok = SafFileHelper.writeBytes(context, uri, out)
             if (ok) {
                 originalBytes = out
+                if (!exitAfter && slides.any { it.notesPath == null && it.speakerNotes.isNotBlank() }) {
+                    val reparsedNotes = withContext(Dispatchers.Default) {
+                        PptxEngine.parse(out).slides.associate { it.slideId to it.notesPath }
+                    }
+                    slides = slides.map { s ->
+                        val newNotesPath = reparsedNotes[s.slideId]
+                        if (s.notesPath == null && newNotesPath != null) s.copy(notesPath = newNotesPath) else s
+                    }
+                }
                 hasUnsavedChanges = false
                 feedback.showSaved("Saved changes")
                 if (exitAfter) {
@@ -448,20 +469,27 @@ fun PptxViewerScreen(
                             modifier = Modifier.weight(1f),
                         ) { pageIdx ->
                             val slide = slides[pageIdx]
-                            Card(
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(20.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                            if (!isEditMode) {
+                                PptxSlideCanvasView(
+                                    slide = slide,
+                                    aspectRatio = slideAspectRatio,
+                                    decodeBitmap = { SafFileHelper.decodeUprightBitmap(it, maxDim = 1800) },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                                    modifier = Modifier.fillMaxSize(),
                                 ) {
-                                    if (isEditMode) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
                                         OutlinedTextField(
                                             value = slide.title,
                                             onValueChange = { newTitle ->
@@ -487,37 +515,21 @@ fun PptxViewerScreen(
                                             minLines = 5,
                                             modifier = Modifier.fillMaxWidth(),
                                         )
-                                    } else {
-                                        if (slide.title.isNotBlank()) {
-                                            Text(
-                                                text = slide.title,
-                                                style = MaterialTheme.typography.headlineSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
-                                        slide.bodyParagraphs.forEach { bullet ->
-                                            if (bullet.isNotBlank()) {
-                                                Text(
-                                                    text = "•  $bullet",
-                                                    style = MaterialTheme.typography.bodyLarge,
+
+                                        slide.images.forEachIndexed { imgIdx, imgBytes ->
+                                            val bmp = remember(slide.slideId, imgIdx, imgBytes.size) {
+                                                SafFileHelper.decodeUprightBitmap(imgBytes, maxDim = 1800)
+                                            }
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.FillWidth,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 6.dp),
                                                 )
                                             }
-                                        }
-                                    }
-
-                                    slide.images.forEachIndexed { imgIdx, imgBytes ->
-                                        val bmp = remember(slide.slideId, imgIdx, imgBytes.size) {
-                                            SafFileHelper.decodeUprightBitmap(imgBytes, maxDim = 1800)
-                                        }
-                                        if (bmp != null) {
-                                            Image(
-                                                bitmap = bmp.asImageBitmap(),
-                                                contentDescription = null,
-                                                contentScale = ContentScale.FillWidth,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(top = 6.dp),
-                                            )
                                         }
                                     }
                                 }

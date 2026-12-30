@@ -216,6 +216,7 @@ fun PdfToolFlowScreen(
 
     var primaryPdfBytes by remember { mutableStateOf<ByteArray?>(null) }
     var thumbnails by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var totalPdfPageCount by remember { mutableIntStateOf(0) }
 
     // Tool-specific options initialized from AppSettings defaults
     var pageRangeInput by remember { mutableStateOf("1-1") }
@@ -291,12 +292,16 @@ fun PdfToolFlowScreen(
                 isBusy = true
                 try {
                     val bytes = SafFileHelper.readBytes(context, uri)
+                    val totalPages = withContext(Dispatchers.Default) {
+                        PdfToolsEngine.getPageCount(bytes)
+                    }
                     val thumbs = PdfToolsEngine.renderThumbnails(context, bytes)
                     thumbnails = thumbs
+                    totalPdfPageCount = totalPages
                     primaryPdfBytes = bytes
-                    organizeOps = thumbs.indices.map { PageOperation(originalIndex = it) }
+                    organizeOps = (0 until totalPages).map { PageOperation(originalIndex = it) }
                     selectedPageIndices = emptySet()
-                    pageRangeInput = SplitPlanHelper.splitInHalfExpression(thumbs.size)
+                    pageRangeInput = SplitPlanHelper.splitInHalfExpression(totalPages)
                 } catch (e: Exception) {
                     errorText = formatToolError(e, "Failed to load PDF pages.")
                 } finally {
@@ -542,7 +547,8 @@ fun PdfToolFlowScreen(
 
                     PdfToolType.SPLIT_PDF -> {
                         val bytes = primaryPdfBytes ?: error("Select a PDF first.")
-                        val ranges = PageRangeParser.parseToZeroBasedRanges(pageRangeInput, thumbnails.size)
+                        val totalPages = totalPdfPageCount.coerceAtLeast(thumbnails.size)
+                        val ranges = PageRangeParser.parseToZeroBasedRanges(pageRangeInput, totalPages)
                         if (ranges.isEmpty()) error("Enter valid page ranges (e.g. 1-2, 3-4).")
                         val parts = withContext(Dispatchers.Default) { PdfToolsEngine.splitPdf(bytes, ranges) }
                         outputPdfs = parts
@@ -654,6 +660,7 @@ fun PdfToolFlowScreen(
                             imageUris = selectedFiles.map { it.first },
                             pageSize = pageSizeOption,
                             marginOption = settings.defaultImageMargin,
+                            qualityPercent = settings.compressionQualityPercent,
                         )
                         outputPdfs = listOf("images_${selectedFiles.size}.pdf" to out)
                         statusText = "Converted ${selectedFiles.size} image(s) (${pageSizeOption.label})."
@@ -707,16 +714,18 @@ fun PdfToolFlowScreen(
         }
     }
 
-    val splitParts = remember(pageRangeInput, thumbnails.size) {
-        if (tool == PdfToolType.SPLIT_PDF && thumbnails.isNotEmpty()) {
-            SplitPlanHelper.buildSplitParts(pageRangeInput, thumbnails.size)
+    val effectiveTotalPages = totalPdfPageCount.coerceAtLeast(thumbnails.size)
+
+    val splitParts = remember(pageRangeInput, effectiveTotalPages) {
+        if (tool == PdfToolType.SPLIT_PDF && effectiveTotalPages > 0) {
+            SplitPlanHelper.buildSplitParts(pageRangeInput, effectiveTotalPages)
         } else emptyList()
     }
 
     val canPreview = when (tool) {
         PdfToolType.MERGE_PDF -> selectedFiles.size >= 2
         PdfToolType.SPLIT_PDF -> primaryPdfBytes != null && splitParts.isNotEmpty()
-        PdfToolType.REMOVE_PAGES -> primaryPdfBytes != null && selectedPageIndices.isNotEmpty() && selectedPageIndices.size < thumbnails.size
+        PdfToolType.REMOVE_PAGES -> primaryPdfBytes != null && selectedPageIndices.isNotEmpty() && selectedPageIndices.size < effectiveTotalPages
         PdfToolType.EXTRACT_PAGES -> primaryPdfBytes != null && selectedPageIndices.isNotEmpty()
         PdfToolType.ORGANIZE_PDF -> primaryPdfBytes != null && organizeOps.isNotEmpty()
         PdfToolType.PROTECT_PDF -> selectedFiles.isNotEmpty() && passwordInput.isNotEmpty()
@@ -967,6 +976,7 @@ fun PdfToolFlowScreen(
                                                 selectedFiles = emptyList()
                                                 primaryPdfBytes = null
                                                 thumbnails = emptyList()
+                                                totalPdfPageCount = 0
                                                 organizeOps = emptyList()
                                                 selectedPageIndices = emptySet()
                                                 selectedFileSizeBytes = 0L
@@ -1149,8 +1159,8 @@ fun PdfToolFlowScreen(
                                     PdfToolType.SPLIT_PDF -> {
                                         if (thumbnails.isNotEmpty()) {
                                             val pagePartMap = remember(splitParts) { SplitPlanHelper.pageToPartMap(splitParts) }
-                                            val cutAfterSet = remember(splitParts, thumbnails.size) {
-                                                SplitPlanHelper.cutAfterPages(splitParts, thumbnails.size)
+                                            val cutAfterSet = remember(splitParts, effectiveTotalPages) {
+                                                SplitPlanHelper.cutAfterPages(splitParts, effectiveTotalPages)
                                             }
 
                                             // Quick split presets
@@ -1158,9 +1168,9 @@ fun PdfToolFlowScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
-                                                val halfExpr = SplitPlanHelper.splitInHalfExpression(thumbnails.size)
-                                                val everyExpr = SplitPlanHelper.splitEveryPageExpression(thumbnails.size)
-                                                val every2Expr = SplitPlanHelper.splitEveryNPagesExpression(thumbnails.size, 2)
+                                                val halfExpr = SplitPlanHelper.splitInHalfExpression(effectiveTotalPages)
+                                                val everyExpr = SplitPlanHelper.splitEveryPageExpression(effectiveTotalPages)
+                                                val every2Expr = SplitPlanHelper.splitEveryNPagesExpression(effectiveTotalPages, 2)
 
                                                 FilterChip(
                                                     selected = pageRangeInput.trim() == halfExpr,
@@ -1172,7 +1182,7 @@ fun PdfToolFlowScreen(
                                                     onClick = { pageRangeInput = everyExpr },
                                                     label = { Text("Every page") },
                                                 )
-                                                if (thumbnails.size > 2) {
+                                                if (effectiveTotalPages > 2) {
                                                     FilterChip(
                                                         selected = pageRangeInput.trim() == every2Expr,
                                                         onClick = { pageRangeInput = every2Expr },
@@ -1184,7 +1194,7 @@ fun PdfToolFlowScreen(
                                             OutlinedTextField(
                                                 value = pageRangeInput,
                                                 onValueChange = { pageRangeInput = it },
-                                                label = { Text("Page ranges (${thumbnails.size} pages total)") },
+                                                label = { Text("Page ranges ($effectiveTotalPages pages total)") },
                                                 placeholder = { Text("e.g. 1-3, 4-6") },
                                                 singleLine = true,
                                                 modifier = Modifier.fillMaxWidth(),
@@ -1257,11 +1267,11 @@ fun PdfToolFlowScreen(
                                                                 shape = RoundedCornerShape(12.dp),
                                                             )
                                                             .clip(RoundedCornerShape(12.dp))
-                                                            .clickable(enabled = idx < thumbnails.lastIndex) {
+                                                            .clickable(enabled = idx < effectiveTotalPages - 1) {
                                                                 pageRangeInput = SplitPlanHelper.toggleCutAfterPage(
                                                                     currentExpression = pageRangeInput,
                                                                     cutAfterZeroBasedPage = idx,
-                                                                    totalPages = thumbnails.size,
+                                                                    totalPages = effectiveTotalPages,
                                                                 )
                                                             },
                                                     ) {

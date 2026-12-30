@@ -23,7 +23,16 @@ object DesktopThumbnailCache {
     )
 
     fun invalidate(path: String) {
-        cache.remove(path)
+        val prefix = "$path:"
+        synchronized(cache) {
+            val it = cache.keys.iterator()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (k == path || k.startsWith(prefix)) {
+                    it.remove()
+                }
+            }
+        }
     }
 
     suspend fun getOrRenderPdfPage1(file: File): ImageBitmap? {

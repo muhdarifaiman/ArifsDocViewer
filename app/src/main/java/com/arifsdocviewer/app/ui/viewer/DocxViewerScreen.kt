@@ -107,6 +107,7 @@ fun DocxViewerScreen(
     val feedback = rememberActionFeedbackState()
 
     var originalBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var docMeta by remember { mutableStateOf(DocxDocument(emptyList())) }
     var blocks by remember { mutableStateOf<List<DocxBlock>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -149,6 +150,7 @@ fun DocxViewerScreen(
         errorMessage = null
         isPermissionError = false
         originalBytes = null
+        docMeta = DocxDocument(emptyList())
         blocks = emptyList()
         isEditMode = false
         selectedIndex = -1
@@ -161,6 +163,7 @@ fun DocxViewerScreen(
             val bytes = SafFileHelper.readBytes(context, uri)
             val parsed = withContext(Dispatchers.Default) { DocxEngine.parse(bytes) }
             originalBytes = bytes
+            docMeta = parsed
             blocks = parsed.blocks
         } catch (e: Exception) {
             isPermissionError = SafFileHelper.isPermissionDeniedError(e)
@@ -477,6 +480,11 @@ fun DocxViewerScreen(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 )
+                blocks.isEmpty() -> Text(
+                    text = "No content found in this Word document.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                )
                 else -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (searchVisible) {
@@ -515,41 +523,49 @@ fun DocxViewerScreen(
                             }
                         }
 
-                        LazyColumn(
-                            state = listState,
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        ) {
-                            itemsIndexed(blocks, key = { _, b -> b.id }) { index, block ->
-                                val isMatch = index in matchingIndices
-                                Box(
-                                    modifier = if (isMatch) {
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                            .padding(6.dp)
-                                    } else Modifier.fillMaxWidth(),
-                                ) {
-                                    when (block) {
-                                        is DocxBlock.Paragraph -> {
-                                            val fontSize = when (block.headingLevel) {
-                                                1 -> 24.sp
-                                                2 -> 20.sp
-                                                3 -> 17.sp
-                                                else -> 15.5.sp
-                                            }
-                                            val fontWeight = if (block.isBold || block.headingLevel > 0) FontWeight.SemiBold else FontWeight.Normal
-                                            val fontStyle = if (block.isItalic) FontStyle.Italic else FontStyle.Normal
-                                            val textStyle = TextStyle(
-                                                fontSize = fontSize,
-                                                fontWeight = fontWeight,
-                                                fontStyle = fontStyle,
-                                                lineHeight = (fontSize.value * 1.45f).sp,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                            )
-
-                                            if (isEditMode) {
+                        if (!isEditMode) {
+                            DocxPaperPagesView(
+                                blocks = blocks,
+                                docMeta = docMeta,
+                                matchingIndices = matchingIndices,
+                                listState = listState,
+                                decodeBitmap = { SafFileHelper.decodeUprightBitmap(it, maxDim = 1800) },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                        } else {
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            ) {
+                                itemsIndexed(blocks, key = { _, b -> b.id }) { index, block ->
+                                    val isMatch = index in matchingIndices
+                                    Box(
+                                        modifier = if (isMatch) {
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                                .padding(6.dp)
+                                        } else Modifier.fillMaxWidth(),
+                                    ) {
+                                        when (block) {
+                                            is DocxBlock.Paragraph -> {
+                                                val fontSize = when (block.headingLevel) {
+                                                    1 -> 24.sp
+                                                    2 -> 20.sp
+                                                    3 -> 17.sp
+                                                    else -> 15.5.sp
+                                                }
+                                                val fontWeight = if (block.isBold || block.headingLevel > 0) FontWeight.SemiBold else FontWeight.Normal
+                                                val fontStyle = if (block.isItalic) FontStyle.Italic else FontStyle.Normal
+                                                val textStyle = TextStyle(
+                                                    fontSize = fontSize,
+                                                    fontWeight = fontWeight,
+                                                    fontStyle = fontStyle,
+                                                    lineHeight = (fontSize.value * 1.45f).sp,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
                                                 val isSelected = selectedIndex == index
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
@@ -572,43 +588,40 @@ fun DocxViewerScreen(
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
                                                 }
-                                            } else {
-                                                val display = if (block.isListItem) "•  ${block.text}" else block.text
-                                                Text(text = display, style = textStyle)
                                             }
-                                        }
 
-                                        is DocxBlock.Table -> {
-                                            DocxTableView(
-                                                table = block,
-                                                isEditMode = isEditMode,
-                                                onSelect = { selectedIndex = index },
-                                                onCellEdited = { r, c, value ->
-                                                    selectedIndex = index
-                                                    val updatedRows = block.rows.mapIndexed { rIdx, row ->
-                                                        if (rIdx != r) row else row.mapIndexed { cIdx, cell ->
-                                                            if (cIdx == c) value else cell
+                                            is DocxBlock.Table -> {
+                                                DocxTableView(
+                                                    table = block,
+                                                    isEditMode = true,
+                                                    onSelect = { selectedIndex = index },
+                                                    onCellEdited = { r, c, value ->
+                                                        selectedIndex = index
+                                                        val updatedRows = block.rows.mapIndexed { rIdx, row ->
+                                                            if (rIdx != r) row else row.mapIndexed { cIdx, cell ->
+                                                                if (cIdx == c) value else cell
+                                                            }
                                                         }
-                                                    }
-                                                    blocks = blocks.toMutableList().apply {
-                                                        this[index] = block.copy(rows = updatedRows)
-                                                    }
-                                                    hasUnsavedChanges = true
-                                                },
-                                            )
-                                        }
-
-                                        is DocxBlock.ImageBlock -> {
-                                            val bitmap = remember(block.id) {
-                                                SafFileHelper.decodeUprightBitmap(block.bytes, maxDim = 1800)
-                                            }
-                                            if (bitmap != null) {
-                                                Image(
-                                                    bitmap = bitmap.asImageBitmap(),
-                                                    contentDescription = null,
-                                                    contentScale = ContentScale.FillWidth,
-                                                    modifier = Modifier.fillMaxWidth(),
+                                                        blocks = blocks.toMutableList().apply {
+                                                            this[index] = block.copy(rows = updatedRows)
+                                                        }
+                                                        hasUnsavedChanges = true
+                                                    },
                                                 )
+                                            }
+
+                                            is DocxBlock.ImageBlock -> {
+                                                val bitmap = remember(block.id) {
+                                                    SafFileHelper.decodeUprightBitmap(block.bytes, maxDim = 1800)
+                                                }
+                                                if (bitmap != null) {
+                                                    Image(
+                                                        bitmap = bitmap.asImageBitmap(),
+                                                        contentDescription = null,
+                                                        contentScale = ContentScale.FillWidth,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                }
                                             }
                                         }
                                     }

@@ -102,7 +102,7 @@ fun DeleteFileConfirmationDialog(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "\"Remove from app\" only removes this entry from ArifsDocViewer and keeps the file safely on your phone.\n\n\"Delete from device\" permanently deletes the file from storage.",
+                    text = "\"Remove from app\" only removes this entry from Arif's DocuTools and keeps the file safely on your phone.\n\n\"Delete from device\" permanently deletes the file from storage.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -153,7 +153,7 @@ fun BatchDeleteConfirmationDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "\"Remove from app\" removes the selected entries from ArifsDocViewer while keeping the files on your phone.\n\n\"Delete from device\" permanently deletes all $count selected files from storage.",
+                    text = "\"Remove from app\" removes the selected entries from Arif's DocuTools while keeping the files on your phone.\n\n\"Delete from device\" permanently deletes all $count selected files from storage.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -213,17 +213,21 @@ object PdfToolsEngine {
         imageUris: List<Uri>,
         pageSize: PageSizeOption = PageSizeOption.A4,
         marginOption: ImageMarginOption = ImageMarginOption.NORMAL,
+        qualityPercent: Int = 88,
     ): ByteArray = withContext(Dispatchers.IO) {
         require(imageUris.isNotEmpty()) { "Select at least one image." }
+        val q = qualityPercent.coerceIn(20, 95)
+        val jpegQuality = q / 100f
+        val maxImageDimension = (800 + ((q - 20) * 1400 / 75)).coerceIn(800, 2200)
         PDDocument().use { doc ->
             for (uri in imageUris) {
                 val rawBytes = runCatching {
                     com.arifsdocviewer.app.data.SafFileHelper.readBytes(context, uri)
                 }.getOrNull() ?: continue
-                val scaled = com.arifsdocviewer.app.data.SafFileHelper.decodeUprightBitmap(rawBytes, 2200)
+                val scaled = com.arifsdocviewer.app.data.SafFileHelper.decodeUprightBitmap(rawBytes, maxImageDimension)
                     ?: continue
                 try {
-                    val pdImage = JPEGFactory.createFromImage(doc, scaled, 0.88f)
+                    val pdImage = JPEGFactory.createFromImage(doc, scaled, jpegQuality)
                     val imgW = scaled.width.coerceAtLeast(1).toFloat()
                     val imgH = scaled.height.coerceAtLeast(1).toFloat()
                     val rect = when (pageSize) {

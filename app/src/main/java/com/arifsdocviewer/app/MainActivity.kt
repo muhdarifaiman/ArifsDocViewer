@@ -368,7 +368,7 @@ private fun ArifsDocViewerRoot(
 
     if (showFirstLaunchChangelog) {
         WhatsNewDialog(
-            changelog = AppChangelog.currentRelease,
+            changelog = AppChangelog.currentReleaseFor(com.arifsdocviewer.app.data.AppPlatform.ANDROID),
             onDismiss = {
                 showFirstLaunchChangelog = false
                 scope.launch {

@@ -614,6 +614,10 @@ fun PdfViewerScreen(
                     }
                 }
             }
+            if (bitmaps.isEmpty()) {
+                errorMessage = "This PDF has no pages."
+                return
+            }
             renderedPages = bitmaps
             currentBytes = bytes
             pageOps = bitmaps.indices.map { PageOperation(originalIndex = it) }
@@ -2637,13 +2641,19 @@ private fun PdfPageWithAnnotations(
                                             detectTapGestures(onTap = { onSelectImageStamp(stamp.id) })
                                         }
                                         .pointerInput(stamp.id, boxSize) {
+                                            var batchStarted = false
                                             detectDragGestures(
                                                 onDragStart = {
+                                                    batchStarted = false
                                                     onSelectImageStamp(stamp.id)
-                                                    onBeginMutationBatch()
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
+                                                    if (dragAmount == Offset.Zero) return@detectDragGestures
+                                                    if (!batchStarted) {
+                                                        batchStarted = true
+                                                        onBeginMutationBatch()
+                                                    }
                                                     val dx = dragAmount.x / boxSize.width.toFloat()
                                                     val dy = dragAmount.y / boxSize.height.toFloat()
                                                     onUpdateImageStampLive(stamp.id) { cur ->
@@ -2704,10 +2714,16 @@ private fun PdfPageWithAnnotations(
                                     .background(MaterialTheme.colorScheme.primary)
                                     .border(1.5.dp, ComposeColor.White, CircleShape)
                                     .pointerInput(stamp.id, boxSize) {
+                                        var batchStarted = false
                                         detectDragGestures(
-                                            onDragStart = { onBeginMutationBatch() },
+                                            onDragStart = { batchStarted = false },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
+                                                if (dragAmount.x == 0f) return@detectDragGestures
+                                                if (!batchStarted) {
+                                                    batchStarted = true
+                                                    onBeginMutationBatch()
+                                                }
                                                 val dw = dragAmount.x / boxSize.width.toFloat()
                                                 onUpdateImageStampLive(stamp.id) { cur ->
                                                     val ratio = (cur.heightNorm / cur.widthNorm.coerceAtLeast(0.01f))
@@ -2744,13 +2760,19 @@ private fun PdfPageWithAnnotations(
                                             detectTapGestures(onTap = { onSelectSignature(sig.id) })
                                         }
                                         .pointerInput(sig.id, boxSize) {
+                                            var batchStarted = false
                                             detectDragGestures(
                                                 onDragStart = {
+                                                    batchStarted = false
                                                     onSelectSignature(sig.id)
-                                                    onBeginMutationBatch()
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
+                                                    if (dragAmount == Offset.Zero) return@detectDragGestures
+                                                    if (!batchStarted) {
+                                                        batchStarted = true
+                                                        onBeginMutationBatch()
+                                                    }
                                                     val dx = dragAmount.x / boxSize.width.toFloat()
                                                     val dy = dragAmount.y / boxSize.height.toFloat()
                                                     onUpdateSignatureLive(sig.id) { cur ->
@@ -2818,10 +2840,16 @@ private fun PdfPageWithAnnotations(
                                     .background(MaterialTheme.colorScheme.primary)
                                     .border(1.5.dp, ComposeColor.White, CircleShape)
                                     .pointerInput(sig.id, boxSize) {
+                                        var batchStarted = false
                                         detectDragGestures(
-                                            onDragStart = { onBeginMutationBatch() },
+                                            onDragStart = { batchStarted = false },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
+                                                if (dragAmount.x == 0f) return@detectDragGestures
+                                                if (!batchStarted) {
+                                                    batchStarted = true
+                                                    onBeginMutationBatch()
+                                                }
                                                 val dw = dragAmount.x / boxSize.width.toFloat()
                                                 onUpdateSignatureLive(sig.id) { cur ->
                                                     val ratio = (cur.heightNorm / cur.widthNorm.coerceAtLeast(0.01f))
@@ -2857,7 +2885,7 @@ private fun PdfPageWithAnnotations(
                             .then(
                                 if (overlaysInteractive) {
                                     Modifier
-                                        .pointerInput(note.id, boxSize) {
+                                        .pointerInput(note.id, boxSize, isSelected) {
                                             detectTapGestures(
                                                 onTap = {
                                                     if (isSelected) {
@@ -2869,13 +2897,19 @@ private fun PdfPageWithAnnotations(
                                             )
                                         }
                                         .pointerInput(note.id, boxSize) {
+                                            var batchStarted = false
                                             detectDragGestures(
                                                 onDragStart = {
+                                                    batchStarted = false
                                                     onSelectTextNote(note.id)
-                                                    onBeginMutationBatch()
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
+                                                    if (dragAmount == Offset.Zero) return@detectDragGestures
+                                                    if (!batchStarted) {
+                                                        batchStarted = true
+                                                        onBeginMutationBatch()
+                                                    }
                                                     val dx = dragAmount.x / boxSize.width.toFloat()
                                                     val dy = dragAmount.y / boxSize.height.toFloat()
                                                     onUpdateTextNoteLive(note.id) { cur ->
@@ -2975,10 +3009,16 @@ private fun PdfPageWithAnnotations(
                                     .background(MaterialTheme.colorScheme.primary)
                                     .border(1.5.dp, ComposeColor.White, CircleShape)
                                     .pointerInput(note.id, boxSize) {
+                                        var batchStarted = false
                                         detectDragGestures(
-                                            onDragStart = { onBeginMutationBatch() },
+                                            onDragStart = { batchStarted = false },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
+                                                if (dragAmount.x == 0f) return@detectDragGestures
+                                                if (!batchStarted) {
+                                                    batchStarted = true
+                                                    onBeginMutationBatch()
+                                                }
                                                 val dw = dragAmount.x / boxSize.width.toFloat()
                                                 onUpdateTextNoteLive(note.id) { cur ->
                                                     val maxW = (0.98f - cur.xNorm).coerceAtLeast(0.18f)

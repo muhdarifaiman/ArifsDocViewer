@@ -7,6 +7,25 @@ import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.UUID
 
+enum class DocxAlignment {
+    LEFT,
+    CENTER,
+    RIGHT,
+    JUSTIFY,
+}
+
+data class DocxRun(
+    val text: String,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val isUnderline: Boolean = false,
+    val isStrikethrough: Boolean = false,
+    val fontSizePt: Float? = null,
+    val colorHex: String? = null,
+    val highlightHex: String? = null,
+    val fontFamily: String? = null,
+)
+
 sealed class DocxBlock {
     abstract val id: String
 
@@ -17,11 +36,19 @@ sealed class DocxBlock {
         val isItalic: Boolean = false,
         val headingLevel: Int = 0, // 0 = body, 1..3 = Heading 1..3
         val isListItem: Boolean = false,
+        val runs: List<DocxRun> = emptyList(),
+        val alignment: DocxAlignment = DocxAlignment.LEFT,
+        val spaceBeforePt: Float = 0f,
+        val spaceAfterPt: Float = 6f,
+        val indentLeftPt: Float = 0f,
+        val listMarker: String? = null,
+        val hasPageBreakBefore: Boolean = false,
     ) : DocxBlock()
 
     data class Table(
         override val id: String = UUID.randomUUID().toString(),
         val rows: List<List<String>>,
+        val cellBackgrounds: List<List<String?>> = emptyList(),
     ) : DocxBlock()
 
     data class ImageBlock(
@@ -48,6 +75,12 @@ sealed class DocxBlock {
 
 data class DocxDocument(
     val blocks: List<DocxBlock>,
+    val pageWidthPt: Float = 595f,
+    val pageHeightPt: Float = 842f,
+    val marginTopPt: Float = 72f,
+    val marginBottomPt: Float = 72f,
+    val marginLeftPt: Float = 72f,
+    val marginRightPt: Float = 72f,
 )
 
 object DocxEngine {
@@ -58,7 +91,7 @@ object DocxEngine {
     fun parse(inputStream: InputStream): DocxDocument {
         val entries = ZipXmlUtils.readZipEntries(inputStream)
         val docXml = entries["word/document.xml"]
-            ?: return DocxDocument(emptyList())
+            ?: throw IllegalArgumentException("Invalid DOCX: missing word/document.xml")
 
         val relsMap = parseRelationships(entries["word/_rels/document.xml.rels"])
         val doc = ZipXmlUtils.parseXml(docXml)
@@ -87,7 +120,8 @@ object DocxEngine {
                     }
 
                     val text = extractParagraphText(child)
-                    if (text.isNotEmpty() || blipIds.isEmpty()) {
+                    val hasPageBreak = hasPageBreakInParagraph(child)
+                    if (text.isNotEmpty() || blipIds.isEmpty() || hasPageBreak) {
                         val pPr = ZipXmlUtils.firstChildElement(child, "pPr")
                         val styleVal = pPr?.let { ZipXmlUtils.firstChildElement(it, "pStyle") }
                             ?.let { ZipXmlUtils.attrByLocalName(it, "val") }
@@ -99,15 +133,17 @@ object DocxEngine {
                             else -> 0
                         }
                         val isListItem = pPr?.let { ZipXmlUtils.firstChildElement(it, "numPr") } != null
-                        val runs = ZipXmlUtils.childElements(child, "r")
-                        val hasBold = runs.isNotEmpty() && runs.all { run ->
-                            val rPr = ZipXmlUtils.firstChildElement(run, "rPr")
-                            rPr != null && ZipXmlUtils.firstChildElement(rPr, "b") != null
-                        }
-                        val hasItalic = runs.isNotEmpty() && runs.all { run ->
-                            val rPr = ZipXmlUtils.firstChildElement(run, "rPr")
-                            rPr != null && ZipXmlUtils.firstChildElement(rPr, "i") != null
-                        }
+                        val alignment = parseAlignment(pPr)
+                        val spacingEl = pPr?.let { ZipXmlUtils.firstChildElement(it, "spacing") }
+                        val spaceBeforePt = spacingEl?.let { ZipXmlUtils.attrByLocalName(it, "before")?.toFloatOrNull()?.div(20f) } ?: 0f
+                        val spaceAfterPt = spacingEl?.let { ZipXmlUtils.attrByLocalName(it, "after")?.toFloatOrNull()?.div(20f) } ?: 6f
+                        val indentLeftPt = pPr?.let { ZipXmlUtils.firstChildElement(it, "ind") }
+                            ?.let { ZipXmlUtils.attrByLocalName(it, "left")?.toFloatOrNull()?.div(20f) } ?: 0f
+                        val pageBreakBefore = hasPageBreak || (pPr?.let { ZipXmlUtils.firstChildElement(it, "pageBreakBefore") } != null)
+
+                        val parsedRuns = parseDocxRuns(child, styleVal)
+                        val hasBold = parsedRuns.isNotEmpty() && parsedRuns.all { it.isBold }
+                        val hasItalic = parsedRuns.isNotEmpty() && parsedRuns.all { it.isItalic }
                         blocks.add(
                             DocxBlock.Paragraph(
                                 text = text,
@@ -115,24 +151,55 @@ object DocxEngine {
                                 isItalic = hasItalic,
                                 headingLevel = headingLevel,
                                 isListItem = isListItem,
+                                runs = parsedRuns,
+                                alignment = alignment,
+                                spaceBeforePt = spaceBeforePt,
+                                spaceAfterPt = spaceAfterPt,
+                                indentLeftPt = indentLeftPt,
+                                listMarker = if (isListItem) "•" else null,
+                                hasPageBreakBefore = pageBreakBefore,
                             ),
                         )
                     }
                 }
                 "tbl" -> {
-                    val rows = ZipXmlUtils.childElements(child, "tr").map { tr ->
-                        ZipXmlUtils.childElements(tr, "tc").map { tc ->
-                            ZipXmlUtils.childElements(tc, "p")
-                                .joinToString("\n") { extractParagraphText(it) }
+                    val rows = ArrayList<List<String>>()
+                    val backgrounds = ArrayList<List<String?>>()
+                    for (tr in ZipXmlUtils.childElements(child, "tr")) {
+                        val rowTexts = ArrayList<String>()
+                        val rowBgs = ArrayList<String?>()
+                        for (tc in ZipXmlUtils.childElements(tr, "tc")) {
+                            rowTexts.add(
+                                ZipXmlUtils.childElements(tc, "p")
+                                    .joinToString("\n") { extractParagraphText(it) },
+                            )
+                            val fill = ZipXmlUtils.firstChildElement(tc, "tcPr")
+                                ?.let { ZipXmlUtils.firstChildElement(it, "shd") }
+                                ?.let { ZipXmlUtils.attrByLocalName(it, "fill") }
+                                ?.takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+                            rowBgs.add(fill)
                         }
+                        rows.add(rowTexts)
+                        backgrounds.add(rowBgs)
                     }
                     if (rows.isNotEmpty()) {
-                        blocks.add(DocxBlock.Table(rows = rows))
+                        blocks.add(DocxBlock.Table(rows = rows, cellBackgrounds = backgrounds))
                     }
                 }
             }
         }
-        return DocxDocument(blocks = blocks)
+        val sectPr = ZipXmlUtils.firstChildElement(body, "sectPr")
+        val pgSz = sectPr?.let { ZipXmlUtils.firstChildElement(it, "pgSz") }
+        val pgMar = sectPr?.let { ZipXmlUtils.firstChildElement(it, "pgMar") }
+        return DocxDocument(
+            blocks = blocks,
+            pageWidthPt = pgSz?.let { ZipXmlUtils.attrByLocalName(it, "w")?.toFloatOrNull()?.div(20f) } ?: 595f,
+            pageHeightPt = pgSz?.let { ZipXmlUtils.attrByLocalName(it, "h")?.toFloatOrNull()?.div(20f) } ?: 842f,
+            marginTopPt = pgMar?.let { ZipXmlUtils.attrByLocalName(it, "top")?.toFloatOrNull()?.div(20f) } ?: 72f,
+            marginBottomPt = pgMar?.let { ZipXmlUtils.attrByLocalName(it, "bottom")?.toFloatOrNull()?.div(20f) } ?: 72f,
+            marginLeftPt = pgMar?.let { ZipXmlUtils.attrByLocalName(it, "left")?.toFloatOrNull()?.div(20f) } ?: 72f,
+            marginRightPt = pgMar?.let { ZipXmlUtils.attrByLocalName(it, "right")?.toFloatOrNull()?.div(20f) } ?: 72f,
+        )
     }
 
     /**
@@ -140,9 +207,12 @@ object DocxEngine {
      * preserving all styles, themes, media, relationships, and section properties.
      */
     fun save(originalBytes: ByteArray, edited: DocxDocument): ByteArray {
+        if (originalBytes.isEmpty()) {
+            throw IllegalArgumentException("Cannot save empty DOCX file.")
+        }
         val entries = ZipXmlUtils.readZipEntries(ByteArrayInputStream(originalBytes))
         val docXmlBytes = entries["word/document.xml"]
-            ?: throw IllegalStateException("Invalid DOCX: missing word/document.xml")
+            ?: throw IllegalArgumentException("Invalid DOCX: missing word/document.xml")
 
         val doc = ZipXmlUtils.parseXml(docXmlBytes)
         val body = ZipXmlUtils.descendantsByLocalName(doc.documentElement, "body").firstOrNull()
@@ -152,16 +222,19 @@ object DocxEngine {
         val preservedSectPr = ZipXmlUtils.firstChildElement(body, "sectPr")
         val existingImageParagraphs = HashMap<String, Element>()
         for (child in ZipXmlUtils.childElements(body, "p")) {
-            val blip = ZipXmlUtils.descendantsByLocalName(child, "blip").firstOrNull()
-            val relId = blip?.let { ZipXmlUtils.attrByLocalName(it, "embed") }
-            if (relId != null && relId !in existingImageParagraphs) {
-                val cloned = child.cloneNode(true) as Element
-                for (r in ZipXmlUtils.childElements(cloned, "r")) {
-                    if (ZipXmlUtils.descendantsByLocalName(r, "blip").isEmpty()) {
-                        cloned.removeChild(r)
+            val blips = ZipXmlUtils.descendantsByLocalName(child, "blip")
+            for (blip in blips) {
+                val relId = ZipXmlUtils.attrByLocalName(blip, "embed")
+                if (relId != null && relId !in existingImageParagraphs) {
+                    val cloned = child.cloneNode(true) as Element
+                    for (r in ZipXmlUtils.childElements(cloned, "r")) {
+                        val runBlips = ZipXmlUtils.descendantsByLocalName(r, "blip")
+                        if (runBlips.none { ZipXmlUtils.attrByLocalName(it, "embed") == relId }) {
+                            cloned.removeChild(r)
+                        }
                     }
+                    existingImageParagraphs[relId] = cloned
                 }
-                existingImageParagraphs[relId] = cloned
             }
         }
 
@@ -282,5 +355,106 @@ object DocxEngine {
             }
         }
         return map
+    }
+
+    private fun parseDocxRuns(pElement: Element, styleVal: String): List<DocxRun> {
+        val result = ArrayList<DocxRun>()
+        val isTitle = styleVal.equals("Title", ignoreCase = true)
+        for (r in ZipXmlUtils.childElements(pElement, "r")) {
+            val sb = StringBuilder()
+            val children = r.childNodes
+            for (i in 0 until children.length) {
+                val node = children.item(i)
+                if (node is Element) {
+                    when (node.localName ?: node.nodeName.substringAfter(':')) {
+                        "t" -> sb.append(node.textContent.orEmpty())
+                        "tab" -> sb.append("\t")
+                        "br", "cr" -> {
+                            val brType = ZipXmlUtils.attrByLocalName(node, "type")
+                            if (!brType.equals("page", ignoreCase = true)) sb.append("\n")
+                        }
+                    }
+                }
+            }
+            val runText = sb.toString()
+            if (runText.isEmpty()) continue
+            val rPr = ZipXmlUtils.firstChildElement(r, "rPr")
+            val isBold = isOnFlag(rPr, "b") || isTitle
+            val isItalic = isOnFlag(rPr, "i")
+            val uEl = rPr?.let { ZipXmlUtils.firstChildElement(it, "u") }
+            val uVal = uEl?.let { ZipXmlUtils.attrByLocalName(it, "val") }
+            val isUnderline = uEl != null && !uVal.equals("none", ignoreCase = true)
+            val isStrike = isOnFlag(rPr, "strike") || isOnFlag(rPr, "dstrike")
+            val fontSizePt = rPr?.let { ZipXmlUtils.firstChildElement(it, "sz") }
+                ?.let { ZipXmlUtils.attrByLocalName(it, "val")?.toFloatOrNull()?.div(2f) }
+            val colorHex = rPr?.let { ZipXmlUtils.firstChildElement(it, "color") }
+                ?.let { ZipXmlUtils.attrByLocalName(it, "val") }
+                ?.takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+            val highlightName = rPr?.let { ZipXmlUtils.firstChildElement(it, "highlight") }
+                ?.let { ZipXmlUtils.attrByLocalName(it, "val") }
+            val highlightHex = parseHighlightHex(highlightName)
+            val fontFamily = rPr?.let { ZipXmlUtils.firstChildElement(it, "rFonts") }
+                ?.let { ZipXmlUtils.attrByLocalName(it, "ascii") ?: ZipXmlUtils.attrByLocalName(it, "hAnsi") }
+            result.add(
+                DocxRun(
+                    text = runText,
+                    isBold = isBold,
+                    isItalic = isItalic,
+                    isUnderline = isUnderline,
+                    isStrikethrough = isStrike,
+                    fontSizePt = fontSizePt,
+                    colorHex = colorHex,
+                    highlightHex = highlightHex,
+                    fontFamily = fontFamily,
+                ),
+            )
+        }
+        return result
+    }
+
+    private fun isOnFlag(rPr: Element?, name: String): Boolean {
+        val el = rPr?.let { ZipXmlUtils.firstChildElement(it, name) } ?: return false
+        val valAttr = ZipXmlUtils.attrByLocalName(el, "val") ?: return true
+        return !valAttr.equals("0", ignoreCase = true) && !valAttr.equals("false", ignoreCase = true)
+    }
+
+    private fun parseAlignment(pPr: Element?): DocxAlignment {
+        val jc = pPr?.let { ZipXmlUtils.firstChildElement(it, "jc") }
+            ?.let { ZipXmlUtils.attrByLocalName(it, "val") }
+            ?.lowercase()
+        return when (jc) {
+            "center" -> DocxAlignment.CENTER
+            "right", "end" -> DocxAlignment.RIGHT
+            "both", "distribute" -> DocxAlignment.JUSTIFY
+            else -> DocxAlignment.LEFT
+        }
+    }
+
+    private fun hasPageBreakInParagraph(pElement: Element): Boolean {
+        for (br in ZipXmlUtils.descendantsByLocalName(pElement, "br")) {
+            if (ZipXmlUtils.attrByLocalName(br, "type").equals("page", ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun parseHighlightHex(name: String?): String? = when (name?.lowercase()) {
+        "yellow" -> "FFFF00"
+        "green" -> "00FF00"
+        "cyan" -> "00FFFF"
+        "magenta" -> "FF00FF"
+        "blue" -> "0000FF"
+        "red" -> "FF0000"
+        "darkblue" -> "000080"
+        "darkcyan" -> "008080"
+        "darkgreen" -> "008000"
+        "darkmagenta" -> "800080"
+        "darkred" -> "800000"
+        "darkyellow" -> "808000"
+        "darkgray" -> "808080"
+        "lightgray" -> "D3D3D3"
+        "black" -> "000000"
+        else -> null
     }
 }

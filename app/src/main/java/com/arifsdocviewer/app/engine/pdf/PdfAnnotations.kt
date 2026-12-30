@@ -170,16 +170,112 @@ object PdfAnnotationEngine {
         return annotations.mapNotNull { ann ->
             val oldOp = oldOps.getOrNull(ann.pageIndex) ?: return@mapNotNull null
             val newDisplayIdx = newIndexByOriginal[oldOp.originalIndex] ?: return@mapNotNull null
-            if (newDisplayIdx == ann.pageIndex) {
-                ann
+            val newOp = newOps[newDisplayIdx]
+            val deltaDeg = ((newOp.extraRotationDegrees - oldOp.extraRotationDegrees) % 360 + 360) % 360
+            val rotated = if (deltaDeg != 0) rotateAnnotationCoordinates(ann, deltaDeg) else ann
+            if (newDisplayIdx == rotated.pageIndex) {
+                rotated
             } else {
-                when (ann) {
-                    is PdfAnnotation.InkStroke -> ann.copy(pageIndex = newDisplayIdx)
-                    is PdfAnnotation.TextNote -> ann.copy(pageIndex = newDisplayIdx)
-                    is PdfAnnotation.ShapeItem -> ann.copy(pageIndex = newDisplayIdx)
-                    is PdfAnnotation.SignatureStamp -> ann.copy(pageIndex = newDisplayIdx)
-                    is PdfAnnotation.ImageStamp -> ann.copy(pageIndex = newDisplayIdx)
+                when (rotated) {
+                    is PdfAnnotation.InkStroke -> rotated.copy(pageIndex = newDisplayIdx)
+                    is PdfAnnotation.TextNote -> rotated.copy(pageIndex = newDisplayIdx)
+                    is PdfAnnotation.ShapeItem -> rotated.copy(pageIndex = newDisplayIdx)
+                    is PdfAnnotation.SignatureStamp -> rotated.copy(pageIndex = newDisplayIdx)
+                    is PdfAnnotation.ImageStamp -> rotated.copy(pageIndex = newDisplayIdx)
                 }
+            }
+        }
+    }
+
+    /**
+     * Rotates all annotations on [pageIndex] clockwise by [deltaDegrees] (multiples of 90).
+     */
+    fun rotateAnnotationsForPage(
+        annotations: List<PdfAnnotation>,
+        pageIndex: Int,
+        deltaDegrees: Int,
+    ): List<PdfAnnotation> {
+        val normDeg = ((deltaDegrees % 360) + 360) % 360
+        if (normDeg == 0 || annotations.isEmpty()) return annotations
+        return annotations.map { ann ->
+            if (ann.pageIndex == pageIndex) rotateAnnotationCoordinates(ann, normDeg) else ann
+        }
+    }
+
+    private fun rotatePointCw(x: Float, y: Float, normDeg: Int): Pair<Float, Float> = when (normDeg) {
+        90 -> (1f - y).coerceIn(0f, 1f) to x.coerceIn(0f, 1f)
+        180 -> (1f - x).coerceIn(0f, 1f) to (1f - y).coerceIn(0f, 1f)
+        270 -> y.coerceIn(0f, 1f) to (1f - x).coerceIn(0f, 1f)
+        else -> x to y
+    }
+
+    private fun rotateAnnotationCoordinates(ann: PdfAnnotation, normDeg: Int): PdfAnnotation {
+        if (normDeg == 0) return ann
+        return when (ann) {
+            is PdfAnnotation.InkStroke -> ann.copy(
+                points = ann.points.map { (x, y) -> rotatePointCw(x, y, normDeg) },
+            )
+            is PdfAnnotation.ShapeItem -> {
+                val (sx, sy) = rotatePointCw(ann.startXNorm, ann.startYNorm, normDeg)
+                val (ex, ey) = rotatePointCw(ann.endXNorm, ann.endYNorm, normDeg)
+                ann.copy(startXNorm = sx, startYNorm = sy, endXNorm = ex, endYNorm = ey)
+            }
+            is PdfAnnotation.TextNote -> {
+                val approxLines = ann.text.count { it == '\n' } + 1
+                val approxH = (approxLines * 0.038f + 0.04f).coerceIn(0.06f, 0.35f)
+                val (nx, ny) = when (normDeg) {
+                    90 -> (1f - ann.yNorm - approxH).coerceIn(0f, 0.92f) to ann.xNorm.coerceIn(0f, 0.92f)
+                    180 -> (1f - ann.xNorm - ann.widthNorm).coerceIn(0f, 0.92f) to (1f - ann.yNorm - approxH).coerceIn(0f, 0.92f)
+                    270 -> ann.yNorm.coerceIn(0f, 0.92f) to (1f - ann.xNorm - ann.widthNorm).coerceIn(0f, 0.92f)
+                    else -> ann.xNorm to ann.yNorm
+                }
+                ann.copy(xNorm = nx, yNorm = ny)
+            }
+            is PdfAnnotation.SignatureStamp -> {
+                val rotatedStrokes = ann.strokes.map { stroke ->
+                    stroke.map { (sx, sy) -> rotatePointCw(sx, sy, normDeg) }
+                }
+                when (normDeg) {
+                    90 -> ann.copy(
+                        xNorm = (1f - ann.yNorm - ann.heightNorm).coerceIn(0f, 1f),
+                        yNorm = ann.xNorm.coerceIn(0f, 1f),
+                        widthNorm = ann.heightNorm,
+                        heightNorm = ann.widthNorm,
+                        strokes = rotatedStrokes,
+                    )
+                    180 -> ann.copy(
+                        xNorm = (1f - ann.xNorm - ann.widthNorm).coerceIn(0f, 1f),
+                        yNorm = (1f - ann.yNorm - ann.heightNorm).coerceIn(0f, 1f),
+                        strokes = rotatedStrokes,
+                    )
+                    270 -> ann.copy(
+                        xNorm = ann.yNorm.coerceIn(0f, 1f),
+                        yNorm = (1f - ann.xNorm - ann.widthNorm).coerceIn(0f, 1f),
+                        widthNorm = ann.heightNorm,
+                        heightNorm = ann.widthNorm,
+                        strokes = rotatedStrokes,
+                    )
+                    else -> ann
+                }
+            }
+            is PdfAnnotation.ImageStamp -> when (normDeg) {
+                90 -> ann.copy(
+                    xNorm = (1f - ann.yNorm - ann.heightNorm).coerceIn(0f, 1f),
+                    yNorm = ann.xNorm.coerceIn(0f, 1f),
+                    widthNorm = ann.heightNorm,
+                    heightNorm = ann.widthNorm,
+                )
+                180 -> ann.copy(
+                    xNorm = (1f - ann.xNorm - ann.widthNorm).coerceIn(0f, 1f),
+                    yNorm = (1f - ann.yNorm - ann.heightNorm).coerceIn(0f, 1f),
+                )
+                270 -> ann.copy(
+                    xNorm = ann.yNorm.coerceIn(0f, 1f),
+                    yNorm = (1f - ann.xNorm - ann.widthNorm).coerceIn(0f, 1f),
+                    widthNorm = ann.heightNorm,
+                    heightNorm = ann.widthNorm,
+                )
+                else -> ann
             }
         }
     }
@@ -305,9 +401,7 @@ object PdfAnnotationEngine {
         pageW: Float,
         pageH: Float,
     ) {
-        val safeText = note.text.map { ch ->
-            if (ch == '\n' || ch.code in 32..126) ch else ' '
-        }.joinToString("").trim()
+        val safeText = sanitizeWinAnsiPreservingNewlines(note.text)
         if (safeText.isEmpty()) return
 
         val fontSize = note.fontSizePt.coerceIn(9f, 40f)
@@ -502,4 +596,16 @@ object PdfAnnotationEngine {
         val b = (argb and 0xFF) / 255f
         return Triple(r, g, b)
     }
+
+    private fun sanitizeWinAnsiPreservingNewlines(input: String): String =
+        input.map { ch ->
+            when {
+                ch == '\n' || ch.code in 32..126 || ch.code in 160..255 -> ch
+                ch == '\u2013' || ch == '\u2014' -> '-'
+                ch == '\u2018' || ch == '\u2019' -> '\''
+                ch == '\u201C' || ch == '\u201D' -> '"'
+                ch == '\u2022' -> '*'
+                else -> ' '
+            }
+        }.joinToString("").trim()
 }

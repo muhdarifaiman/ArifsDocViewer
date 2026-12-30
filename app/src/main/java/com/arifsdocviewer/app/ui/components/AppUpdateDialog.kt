@@ -175,7 +175,7 @@ fun AppUpdateDialog(
                             }
                         } else {
                             Text(
-                                text = "A newer version of ArifsDocViewer is ready to download and install.",
+                                text = "A newer version of Arif's DocuTools is ready to download and install.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -220,7 +220,7 @@ fun AppUpdateDialog(
 
                     is UpdateDialogStage.NeedInstallPermission -> {
                         Text(
-                            text = "Android requires you to enable \"Allow from this source\" for ArifsDocViewer before installing the downloaded APK.",
+                            text = "Android requires you to enable \"Allow from this source\" for Arif's DocuTools before installing the downloaded APK.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Text(
@@ -232,7 +232,7 @@ fun AppUpdateDialog(
 
                     is UpdateDialogStage.ReadyToInstall -> {
                         Text(
-                            text = "ArifsDocViewer v${remoteInfo.versionName} has been downloaded. Follow the system installer prompt to finish updating.",
+                            text = "Arif's DocuTools v${remoteInfo.versionName} has been downloaded. Follow the system installer prompt to finish updating.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }

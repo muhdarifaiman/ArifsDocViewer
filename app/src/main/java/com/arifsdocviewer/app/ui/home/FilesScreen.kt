@@ -366,7 +366,7 @@ fun FilesScreen(
                 TopAppBar(
                     title = {
                         Text(
-                            text = "ArifsDocViewer",
+                            text = "Arif's DocuTools",
                             style = MaterialTheme.typography.headlineSmall,
                         )
                     },
@@ -1068,26 +1068,36 @@ private fun EmptyFilesState(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Description,
-                contentDescription = null,
-                modifier = Modifier.size(56.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-            )
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (hasAnyRecents) Icons.Outlined.Search else Icons.Outlined.FolderOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(34.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
             Text(
-                text = if (hasAnyRecents) "No matching files" else "No documents yet",
+                text = if (hasAnyRecents) "Nothing matches that filter" else "Your desk is clear",
                 style = MaterialTheme.typography.titleLarge,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
             Text(
                 text = if (hasAnyRecents) {
-                    "Try a different filter icon or search query."
+                    "Try clearing your search or tapping All above to see every file again."
                 } else {
-                    "Link selected folders above or tap Open file to view PDF, Word, Excel, CSV, or PowerPoint."
+                    "Tap Open file below or link a folder above to view PDF, Word, Excel, CSV, or PowerPoint."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
         }
     }
