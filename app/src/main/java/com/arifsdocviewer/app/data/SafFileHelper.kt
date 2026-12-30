@@ -129,6 +129,34 @@ object SafFileHelper {
         }
     }
 
+    /**
+     * If [uri] is a transient content:// grant (e.g. from WhatsApp or another app's FileProvider)
+     * that cannot be persisted across app updates/restarts, copies it into `filesDir/imported_docs`
+     * while session read access is active and returns a durable `file://` URI.
+     */
+    fun persistTransientUriIfNeeded(context: Context, uri: Uri): Uri {
+        if (uri.scheme != "content") return uri
+        takePersistablePermissions(context, uri)
+        val hasPersisted = runCatching {
+            context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+        }.getOrDefault(false)
+        if (hasPersisted) return uri
+
+        return runCatching {
+            val meta = getMetadata(context, uri)
+            val safeName = meta.displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "document" }
+            val key = uri.toString().hashCode().toUInt().toString(16)
+            val dir = File(context.filesDir, "imported_docs").apply { mkdirs() }
+            val dest = File(dir, "${key}_$safeName")
+            if (!dest.exists() || (meta.sizeBytes > 0L && dest.length() != meta.sizeBytes)) {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                } ?: return@runCatching uri
+            }
+            if (dest.exists() && dest.length() > 0L) Uri.fromFile(dest) else uri
+        }.getOrDefault(uri)
+    }
+
     fun getMetadata(context: Context, uri: Uri): SafFileMetadata {
         if (uri.scheme == "file") {
             val file = uri.path?.let { File(it) }

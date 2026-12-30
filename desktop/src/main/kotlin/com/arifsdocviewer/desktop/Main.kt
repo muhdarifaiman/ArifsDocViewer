@@ -189,8 +189,19 @@ private sealed interface DesktopMenuAction {
 }
 
 fun main(args: Array<String>) {
-    System.setProperty("apple.laf.useScreenMenuBar", "true")
-    System.setProperty("apple.awt.application.name", "Arif's DocuTools")
+    Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
+        runCatching {
+            val logFile = File(com.arifsdocviewer.desktop.data.DesktopAppDirs.dataDir(), "crash.log")
+            logFile.writeText("${java.time.Instant.now()}\n${throwable.stackTraceToString()}")
+        }
+    }
+    val osName = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
+    if (osName.contains("mac")) {
+        runCatching {
+            System.setProperty("apple.laf.useScreenMenuBar", "true")
+            System.setProperty("apple.awt.application.name", "Arif's DocuTools")
+        }
+    }
     application {
         val isMac = remember {
             System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("mac")

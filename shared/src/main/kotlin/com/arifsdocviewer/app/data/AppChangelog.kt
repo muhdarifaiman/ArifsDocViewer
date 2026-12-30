@@ -26,10 +26,32 @@ data class ReleaseChangelog(
  */
 object AppChangelog {
 
-    const val CURRENT_VERSION_CODE = 50
-    const val CURRENT_VERSION_NAME = "5.0"
+    const val CURRENT_VERSION_CODE = 51
+    const val CURRENT_VERSION_NAME = "5.0.1"
 
     val allReleases: List<ReleaseChangelog> = listOf(
+        ReleaseChangelog(
+            versionCode = 51,
+            versionName = "5.0.1",
+            headline = "Bug fixes in v5.0.1",
+            items = listOf(
+                ChangelogItem(
+                    title = "Word, Excel & PowerPoint Opening Fix",
+                    detail = "Fixed an XML parser compatibility error on Android when opening .docx, .xlsx, and .pptx documents.",
+                    platform = AppPlatform.ANDROID,
+                ),
+                ChangelogItem(
+                    title = "Keep WhatsApp & External Files Accessible",
+                    detail = "Saved a durable copy of files opened from WhatsApp and other apps so reopening them from Recents after an app update no longer fails.",
+                    platform = AppPlatform.ANDROID,
+                ),
+                ChangelogItem(
+                    title = "macOS App Launch Fix",
+                    detail = "Fixed macOS app bundle naming and runtime modules so Arif's DocuTools launches reliably on macOS.",
+                    platform = AppPlatform.DESKTOP,
+                ),
+            ),
+        ),
         ReleaseChangelog(
             versionCode = 50,
             versionName = "5.0",

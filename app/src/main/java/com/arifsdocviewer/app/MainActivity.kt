@@ -405,7 +405,9 @@ private fun ArifsDocViewerRoot(
                         repository.renameRecent(uri.toString(), upgraded.toString(), file.name)
                         return@withContext upgraded
                     }
+                    return@withContext uri
                 }
+                return@withContext SafFileHelper.persistTransientUriIfNeeded(context, uri)
             }
             uri
         }

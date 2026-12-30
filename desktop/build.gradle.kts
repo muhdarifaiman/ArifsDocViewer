@@ -35,15 +35,20 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe)
-            packageName = "Arif's DocuTools"
-            packageVersion = "5.0.0"
+            packageName = "ArifsDocuTools"
+            packageVersion = "5.0.1"
             modules(
                 "java.desktop",
                 "java.instrument",
                 "java.logging",
+                "java.management",
                 "java.naming",
+                "java.prefs",
+                "java.sql",
                 "java.xml",
+                "jdk.accessibility",
                 "jdk.crypto.ec",
+                "jdk.localedata",
                 "jdk.unsupported",
             )
             description = "Minimal Document Viewer, Light Editor & Offline PDF Toolkit"
