@@ -18,7 +18,7 @@ android {
         buildConfigField(
             "String",
             "UPDATE_VERSION_URL",
-            "\"https://github.com/muhdarifaiman/ArifsDocViewer/releases/latest/download/version.json\"",
+            "\"https://github.com/muhdarifaiman/ArifsDocuTools/releases/latest/download/version.json\"",
         )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

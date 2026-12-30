@@ -165,8 +165,8 @@ import java.io.File
 import java.net.URI
 import java.util.Locale
 
-private const val GITHUB_RELEASES_URL = "https://github.com/muhdarifaiman/ArifsDocViewer/releases/latest"
-private const val UPDATE_VERSION_JSON_URL = "https://github.com/muhdarifaiman/ArifsDocViewer/releases/latest/download/version.json"
+private const val GITHUB_RELEASES_URL = "https://github.com/muhdarifaiman/ArifsDocuTools/releases/latest"
+private const val UPDATE_VERSION_JSON_URL = "https://github.com/muhdarifaiman/ArifsDocuTools/releases/latest/download/version.json"
 
 private enum class DesktopTab { FILES, TOOLS }
 
